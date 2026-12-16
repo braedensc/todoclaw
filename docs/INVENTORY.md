@@ -155,8 +155,9 @@ Postgres every minute:
 |---|---|---|---|
 | `dispatch-messages` | `* * * * *` | POSTs the `dispatch-messages` function; it picks who's due (local morning/evening, quiet-hours), generates the plan/recap and pushes | `dispatch_messages_url` + `dispatch_secret` |
 | `dispatch-reminders` | `* * * * *` | POSTs the `dispatch-reminders` function; the per-task reminder sweep | `dispatch_reminders_url` + `dispatch_secret` |
+| `purge-cron-run-history` | `17 3 * * *` | Deletes `cron.job_run_details` rows older than 7 days. pg_cron keeps a row per run forever otherwise — the two minute-jobs grew it to 1.5 GB and got prod restricted (2026-12-16) | none |
 
-Each job reads its URL and the shared secret out of `vault.decrypted_secrets` **by name** (values
+Each dispatch job reads its URL and the shared secret out of `vault.decrypted_secrets` **by name** (values
 live only in Vault, never here), and a `where … is not null` guard makes the job a **no-op** until
 the owner has created both — so local and fresh stacks stay quiet. Per-minute is cheap: the function
 only sends inside a user's local send-window and `claim_message` dedupes per (user, local date,
@@ -169,8 +170,9 @@ Owning migrations — `cron.schedule` upserts by job name, so re-running any of 
 | `20260709033335_task_reminders_pipeline.sql` | schedules `dispatch-reminders` |
 | `20260709140000_dispatch_messages_pg_cron.sql` | moves the proactive digest onto pg_cron — GitHub's scheduled workflows silently drop most ticks under load, and a dropped tick lost a user's push for the whole day |
 | `20260714000000_dispatch_cron_pgnet_timeout.sql` | re-schedules **both** jobs with `timeout_milliseconds := 30000`; pg_net's 5s default timed out on the ~9s inline plan generation and raised false cron-health alarms |
+| `20261216190000_cron_run_history_retention.sql` | schedules `purge-cron-run-history` — a 7-day bound on pg_cron's run log (`net._http_response` already self-purges via `pg_net.ttl`) |
 
-Down path for either job: `select cron.unschedule('<job name>');`.
+Down path for any job: `select cron.unschedule('<job name>');`.
 
 **GitHub Actions cron:**
 
