@@ -1,8 +1,8 @@
 -- Migration: bound pg_cron's run log — purge cron.job_run_details rows older than 7 days, daily.
 --
 -- Incident (2026-12-16): prod was restricted by Supabase for `exceed_db_size_quota` (Free plan limit
--- 500 MB) — the API returned the restriction error at login and the database was put in read-only
--- mode. The whole database was 1,555 MB, of which cron.job_run_details was 1,538 MB; every app table
+-- 500 MB) — its API gateway answered every request, login included, with HTTP 402 and the
+-- restriction message. The whole database was 1,555 MB, of which cron.job_run_details was 1,538 MB; every app table
 -- together was a few MB. pg_cron writes one row per run, and the two dispatch jobs
 -- (`dispatch-messages`, `dispatch-reminders`) fire every minute, so the log gained ~2,880 rows/day —
 -- 462k rows since 2026-07-09, nearly all `succeeded` — and NOTHING ever deleted them. pg_cron has no
