@@ -23,7 +23,7 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     ignore:
-      - dependency-name: "*"
+      - dependency-name: '*'
         update-types:
           - version-update:semver-major
     groups:
@@ -32,8 +32,8 @@ updates:
         patterns:
           - react
           - react-dom
-          - "@types/react"
-          - "@types/react-dom"
+          - '@types/react'
+          - '@types/react-dom'
       minor-and-patch:
         update-types:
           - minor
@@ -49,4 +49,4 @@ updates:
     groups:
       actions:
         patterns:
-          - "*"
+          - '*'
