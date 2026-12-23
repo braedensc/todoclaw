@@ -72,7 +72,7 @@ jobs:
           fetch-depth: 0
 
       # The node the union's own `npm ci` and tests run under: the same as ci.yml's.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
