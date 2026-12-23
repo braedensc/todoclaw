@@ -42,7 +42,7 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pre.outputs.configured == 'true'
 
       - uses: supabase/setup-cli@v2
@@ -125,7 +125,7 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pre.outputs.configured == 'true'
 
       - uses: actions/setup-node@v4
