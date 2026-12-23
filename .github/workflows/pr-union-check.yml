@@ -95,7 +95,7 @@ jobs:
       - name: Look up this exact union's earlier verdict
         id: cache
         if: steps.prepare.outputs.run == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .pr-union-verdict
           key: pr-union-${{ steps.prepare.outputs.key }}
@@ -117,7 +117,7 @@ jobs:
 
       - name: Remember this union's verdict
         if: steps.check.outcome != 'skipped' && steps.check.outputs.verdict != 'could-not' && steps.check.outputs.verdict != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .pr-union-verdict
           key: pr-union-${{ steps.prepare.outputs.key }}
