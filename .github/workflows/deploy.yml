@@ -31,7 +31,7 @@ name: Deploy (prod)
 #   Supabase never auto-runs `down` migrations; reverting a migration file just stops it from
 #   re-applying. To roll a schema change back: run that migration's hand-written `-- down:`
 #   block via `psql "$SESSION_POOLER_URL"`, then delete its row from `schema_migrations`. For a
-#   data-lossy change, restore from the daily encrypted backup instead (take an on-demand backup
+#   data-lossy change, restore from the weekly encrypted backup instead (take an on-demand backup
 #   BEFORE a risky migration). `vercel rollback` reverts the frontend independently.
 #
 # ── Config (repo → Settings → Secrets and variables → Actions) ────────────────────────

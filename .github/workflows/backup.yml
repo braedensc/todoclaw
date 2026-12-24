@@ -1,6 +1,6 @@
 name: DB Backup
 
-# Daily ENCRYPTED backup of the production `public` schema, stored as a GitHub
+# Weekly ENCRYPTED backup of the production `public` schema, stored as a GitHub
 # Actions artifact (90-day retention). Authenticates as the least-privilege,
 # read-only `backup_ro` role (see supabase/migrations/*_backup_role.sql) — never
 # the service-role/superuser.
@@ -11,7 +11,8 @@ name: DB Backup
 
 on:
   schedule:
-    - cron: '0 9 * * *' # 09:00 UTC daily
+    # Off the full hour: GitHub may drop runs then, and a dropped one leaves a two-week gap.
+    - cron: '23 9 * * 0' # Sundays 09:23 UTC
   workflow_dispatch:
 
 permissions:

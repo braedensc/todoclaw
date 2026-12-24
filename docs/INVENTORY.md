@@ -108,7 +108,7 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 | Variable | Kind | Used by | Purpose / notes |
 |---|---|---|---|
 | `BACKUP_DATABASE_URL` | **secret** | backup + deploy + cron-health | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations and the cron health check reuse it |
-| `BACKUP_GPG_PASSPHRASE` | **secret** | backup | AES-256 passphrase to encrypt the daily dump. **Lose it ⇒ backups undecryptable** |
+| `BACKUP_GPG_PASSPHRASE` | **secret** | backup | AES-256 passphrase to encrypt the weekly dump. **Lose it ⇒ backups undecryptable** |
 | `SUPABASE_ACCESS_TOKEN` | **secret** | deploy | Supabase personal access token for the function-deploy Management API |
 | `SUPABASE_ANON_KEY` | public value, stored as secret | keepalive + frontend-uptime | Prod anon key (secret only for log-masking hygiene) |
 | `DISPATCH_SECRET` | **secret** | notify | Same value as the Supabase secret — the dispatcher's caller gate. The pg_cron tick (§4a) reads the same value from Vault under the name `dispatch_secret` |
@@ -181,7 +181,7 @@ Down path for any job: `select cron.unschedule('<job name>');`.
 | When (UTC) | Workflow | Does | Config it needs |
 |---|---|---|---|
 | `17 8 * * *` daily | `keepalive.yml` | One REST ping so the free Supabase project never pauses (401/403 = healthy) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |
-| `0 9 * * *` daily | `backup.yml` | Encrypted `pg_dump` of `public` → AES-256 GPG artifact (90-day retention) | `BACKUP_DATABASE_URL` + `BACKUP_GPG_PASSPHRASE` (secrets) |
+| `23 9 * * 0` weekly (Sunday) | `backup.yml` | Encrypted `pg_dump` of `public` → AES-256 GPG artifact (90-day retention) | `BACKUP_DATABASE_URL` + `BACKUP_GPG_PASSPHRASE` (secrets) |
 | `0 * * * *` hourly | `notify.yml` | **Redundant backup only** (per its own header): POSTs the same `dispatch-messages` function the pg_cron tick drives. `claim_message` dedupes per (user, day, kind), so the pair can never double-send | `DISPATCH_URL` (var) + `DISPATCH_SECRET` (secret) |
 | `7,27,47 * * * *` every 20 min | `pr-conflict-monitor.yml` | Labels a newly conflicted PR and pages a person at once (`--max-fix-requests 0` — nothing here answers a fix request), escalates one that stays conflicted, and clears stale labels | `PR_CONFLICT_PAGE_TO` (var, optional) |
 | `7,22,37,52 * * * *` | `frontend-uptime.yml` ("App uptime check") | Asks the page **and** the back end whether people can use the app. One issue when it is down, one comment when it is back (`scripts/check-app-up.mjs`) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |

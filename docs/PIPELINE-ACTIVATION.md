@@ -287,7 +287,7 @@ what nothing else did:
 | Watched | Why it needs an alert |
 |---|---|
 | `CI` (`ci.yml`) | Runs on push to `main`. A post-merge CI failure also stops `deploy.yml`, which triggers on CI completing — so nothing downstream fires and nothing else says so. |
-| `DB Backup` (`backup.yml`) | Daily cron, no other consumer. A silently failing backup is only discovered when it is needed. |
+| `DB Backup` (`backup.yml`) | Weekly cron, no other consumer. A silently failing backup is only discovered when it is needed. |
 | `App uptime check` (`frontend-uptime.yml`), `Cron health check` (`cron-health.yml`) | They watch the live app. Red means that they could not look or could not tell, so nobody watches it until that is repaired. |
 
 The `head_branch == 'main'` guard keeps PR runs of `CI` out of it — a red feature
