@@ -151,12 +151,12 @@ jobs:
           fi
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pre.outputs.configured == 'true'
         with:
           ref: ${{ needs.gate.outputs.sha }}
 
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@v3
         if: steps.pre.outputs.configured == 'true'
         with:
           version: 2.107.0
@@ -208,12 +208,12 @@ jobs:
           fi
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pre.outputs.configured == 'true'
         with:
           ref: ${{ needs.gate.outputs.sha }}
 
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@v3
         if: steps.pre.outputs.configured == 'true'
         with:
           version: 2.107.0

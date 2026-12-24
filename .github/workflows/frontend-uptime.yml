@@ -60,7 +60,7 @@ jobs:
 
       - name: Open/update an outage issue
         if: steps.check.outputs.down == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PROD_URL: https://todoclaw-psi.vercel.app
           LAST_CODE: ${{ steps.check.outputs.last_code }}

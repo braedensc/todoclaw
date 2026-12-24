@@ -81,7 +81,7 @@ jobs:
 
       - name: Open/update a cron-health issue
         if: steps.pre.outputs.configured == 'true' && steps.check.outputs.failing == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           REPORT: ${{ steps.check.outputs.report }}
         with:
