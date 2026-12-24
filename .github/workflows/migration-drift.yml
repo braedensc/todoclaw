@@ -42,10 +42,10 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pre.outputs.configured == 'true'
 
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@v3
         if: steps.pre.outputs.configured == 'true'
         with:
           version: 2.107.0
@@ -74,7 +74,7 @@ jobs:
 
       - name: Open/update a drift issue
         if: steps.pre.outputs.configured == 'true' && steps.drift.outputs.drift == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PENDING: ${{ steps.drift.outputs.pending }}
         with:
@@ -125,10 +125,10 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.pre.outputs.configured == 'true'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.pre.outputs.configured == 'true'
         with:
           node-version: 22
@@ -138,7 +138,7 @@ jobs:
         if: steps.pre.outputs.configured == 'true'
         run: npm ci
 
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@v3
         if: steps.pre.outputs.configured == 'true'
         with:
           version: 2.107.0
@@ -189,7 +189,7 @@ jobs:
 
       - name: Open/update an out-of-band drift issue
         if: steps.pre.outputs.configured == 'true' && steps.inv.outputs.drift == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           OBJECTS: ${{ steps.inv.outputs.objects }}
         with:

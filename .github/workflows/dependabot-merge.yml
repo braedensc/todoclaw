@@ -89,7 +89,7 @@ jobs:
       # The default branch's copy of the gate. A run started by hand takes the branch it
       # was started on, so a change to the gate can be tried before it merges; that kind
       # of run never reaches the merge step.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.repository.default_branch || github.ref }}
           persist-credentials: false
