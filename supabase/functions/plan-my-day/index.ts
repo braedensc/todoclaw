@@ -93,6 +93,7 @@ Deno.serve(async (req) => {
     // input_tokens is the uncached remainder — the cache counts carry the rest of the bill.
     await recordUsage(
       client,
+      adminClient(),
       gate.usageId,
       msg.usage.input_tokens,
       msg.usage.output_tokens,

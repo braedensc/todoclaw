@@ -85,3 +85,10 @@ than the hourly GitHub-Actions cron and a *schedule* to sweep.
     chat capability handles recurring. `RecurringReminderPicker` is deleted. The ~1-day-old
     `time_of_day` rows are cleared by the migration. See
     `20260712000000_recurring_reminders_unify.sql`. Date-only and no-snooze bounds still hold.
+  - **Update 2026-12-24 — a sweep never depends on one row (TOD-209):** the sweeps run one query for
+    everybody, so a value they can't convert would end the run for every user. They compare the done
+    mark (and `notification_candidates` its switch) as text, and take the time zone through
+    `sweep_timezone()`, which answers `UTC` for a name Postgres doesn't know.
+    `next_recurring_fire_at` starts its search near today, with a bounded number of steps. The write
+    path stays strict: `set_task_reminder` and the triggers still refuse such a value. See
+    `20261224130000_message_sweeps_tolerate_malformed_rows.sql`.
