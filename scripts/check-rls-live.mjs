@@ -219,9 +219,10 @@ async function runMessageSweepProbe(client, failures) {
       `insert into public.user_schedule (user_id, timezone, config) values ($1, $2, $3)`,
       [uid, over.timezone ?? 'UTC', over.config ?? { notifications: { enabled: true } }],
     )
+    // The table only takes addresses of real push services (migration 20260722160000).
     await client.query(
       `insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values ($1, $2, 'k', 'a')`,
-      [uid, `https://push.invalid/${uid}`],
+      [uid, `https://fcm.googleapis.com/_probe/${uid}`],
     )
     const reminder = async (recurring, due, firedAgo) => {
       const { id: task } = await one(
