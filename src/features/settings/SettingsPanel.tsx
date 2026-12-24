@@ -441,6 +441,22 @@ export function SettingsPanel({
       <AppearanceControl />
       {scheduleQuery.isLoading ? (
         <p className="py-6 text-sm text-muted">Loading…</p>
+      ) : scheduleQuery.data === undefined ? (
+        // The load failed, or we're offline. No form: its fields start out blank, and Save would put
+        // those blanks over the stored settings. (`null` is a new account without a row — that one
+        // gets the form.)
+        <div className="flex flex-col items-start gap-3 py-6 text-sm">
+          <p role="alert" className="text-accent">
+            Couldn't load your settings, so there's nothing to edit yet. Nothing was changed.
+          </p>
+          <button
+            type="button"
+            onClick={() => void scheduleQuery.refetch()}
+            className="rounded-full border border-border-strong px-4 py-1.5 font-medium text-muted hover:text-ink"
+          >
+            Try again
+          </button>
+        </div>
       ) : (
         <div className="flex flex-col gap-5">
           <TabBar tab={tab} onTab={setTab} />
