@@ -19,6 +19,7 @@ import type { ScheduleConfig } from '../../types/user-schedule'
 //
 // NOTE for anything else that writes `user_schedule.config`: the save replaces the jsonb whole, so
 // always read-modify-write over the CURRENT config (that's what settings-form's carryOver does).
+// Until the row has loaded there is no current config, and useSaveScheduleConfig refuses the save.
 
 type OnboardingFlags = NonNullable<ScheduleConfig['onboarding']>
 

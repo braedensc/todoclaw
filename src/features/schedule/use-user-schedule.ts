@@ -51,6 +51,16 @@ export function useEnsureUserSchedule() {
 export function useSaveScheduleConfig() {
   const qc = useQueryClient()
   return useMutation({
+    // The save replaces `config` whole, and every caller builds it on top of the stored one. While
+    // the row hasn't loaded (still loading, failed, offline) that base is empty, and the write would
+    // wipe everything the person had set. `null` is fine: the row was looked up and there is none yet.
+    // In onMutate rather than mutationFn, because that runs at the call: a save made offline waits,
+    // and by the time it runs the row may be there although the caller never saw it.
+    onMutate: () => {
+      if (qc.getQueryData(SCHEDULE_KEY) === undefined) {
+        throw new Error('The settings have not loaded, so saving would overwrite them.')
+      }
+    },
     mutationFn: async ({ config, timezone }: { config: ScheduleConfig; timezone: string }) => {
       // Validate + length-cap one more time server-bound (defense-in-depth); the form caps too.
       const clean = ScheduleConfigSchema.parse(config)

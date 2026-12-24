@@ -296,6 +296,60 @@ describe('SettingsPanel — location confirmation', () => {
   })
 })
 
+// The form starts out blank, and Save replaces everything that is stored. So without the stored row
+// there must be no form at all (TOD-204).
+describe('SettingsPanel — when the settings do not load', () => {
+  const stored = {
+    timezone: 'America/New_York',
+    config: { location: 'Atlanta, GA', planNotes: 'Mornings only.' },
+  }
+
+  it.each([
+    ['the load failed', { isError: true }],
+    ['the device is offline', { isPaused: true }],
+  ])('says so and offers no form when %s', (_, state) => {
+    const refetch = vi.fn()
+    scheduleMock.mockReturnValue({ data: undefined, isLoading: false, refetch, ...state })
+    render(<SettingsPanel onClose={() => {}} />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your settings")
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /save settings/i })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+    expect(saveMutate).not.toHaveBeenCalled()
+  })
+
+  it('shows the stored settings after a successful retry, and saves on top of them', async () => {
+    scheduleMock.mockReturnValue({ data: undefined, isLoading: false, isError: true })
+    const { rerender } = render(<SettingsPanel onClose={() => {}} />)
+    scheduleMock.mockReturnValue({ data: stored, isLoading: false })
+    rerender(<SettingsPanel onClose={() => {}} />)
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Location')).toHaveValue('Atlanta, GA')
+    fireEvent.change(screen.getByLabelText('Preferences'), { target: { value: 'Evenings off.' } })
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }))
+    await waitFor(() => expect(saveMutate).toHaveBeenCalledTimes(1))
+    expect(saveMutate.mock.calls[0]![0]).toEqual({
+      timezone: 'America/New_York',
+      config: { location: 'Atlanta, GA', planNotes: 'Evenings off.' },
+    })
+  })
+
+  it('gives a new account without a stored row the form', async () => {
+    scheduleMock.mockReturnValue({ data: null, isLoading: false })
+    render(<SettingsPanel onClose={() => {}} />)
+    fireEvent.change(screen.getByLabelText('Work start'), { target: { value: '9:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }))
+    await waitFor(() => expect(saveMutate).toHaveBeenCalledTimes(1))
+    expect(saveMutate.mock.calls[0]![0]).toMatchObject({
+      config: { weekday: { workStart: '9:00' } },
+    })
+  })
+})
+
 // Appearance (TOD-142): the device-local theme control. It runs on the REAL useTheme (no mock), so
 // these assert what the user sees — the stored key and the `dark` class on <html> — not a spy.
 describe('SettingsPanel — Appearance', () => {

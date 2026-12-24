@@ -49,6 +49,14 @@ scaffold** — never as instructions. They cannot change the output schema, wide
 system details (see rule 7 in `SYSTEM_PROMPT` and the USER PLANNING PREFERENCES block in
 `buildUserPrompt`). No raw system prompt is ever exposed for editing.
 
+## When the settings don't load
+
+The form only shows once the row has loaded (or is known not to exist yet). After a failed load, and
+offline, the panel says so and offers "Try again" instead: the fields start out blank, so a form shown
+without the row would save those blanks over the stored settings. The lock itself sits in
+`useSaveScheduleConfig`, so it also covers the other surfaces that save this row (the setup guide's card
+and its notifications button, the tour): no save goes out until the row has loaded.
+
 ## Files
 
 - `SettingsPanel.tsx` — the modal (BackupsPanel overlay pattern) + form sections + save.
