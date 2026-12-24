@@ -40,8 +40,7 @@ export type ResolveFailure = 'not_found' | 'unavailable'
 export type ResolveResult = { ok: true; label: string } | { ok: false; reason: ResolveFailure }
 
 type J1Result =
-  | { ok: true; summary: string; label: string | null }
-  | { ok: false; reason: ResolveFailure }
+  { ok: true; summary: string; label: string | null } | { ok: false; reason: ResolveFailure }
 
 // Current-conditions summary for the plan prompt, or null if unavailable for ANY reason.
 // Contract: this never throws and never surfaces a failure — weather is additive context.

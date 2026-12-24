@@ -26,13 +26,11 @@ export interface DailyFlagWrite {
 export function habitDayWrites(habit: Habit, checked: boolean): DailyFlagWrite[] {
   return [
     { map: 'habit_done', key: habit.id, value: checked },
-    ...habit.subtasks.map(
-      (s): DailyFlagWrite => ({
-        map: 'subtask_done',
-        key: subtaskKey(habit.id, s.id),
-        value: checked,
-      }),
-    ),
+    ...habit.subtasks.map((s): DailyFlagWrite => ({
+      map: 'subtask_done',
+      key: subtaskKey(habit.id, s.id),
+      value: checked,
+    })),
   ]
 }
 

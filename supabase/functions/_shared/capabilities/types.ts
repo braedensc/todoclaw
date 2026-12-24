@@ -16,12 +16,7 @@ import type { PlanResult } from '../plan-prompt.ts'
 // Query key (see src/features/ai/use-ai-chat.ts) so the grid / list / habits / Done UI updates
 // the instant a tool runs.
 export type MutationDomain =
-  | 'tasks'
-  | 'habits'
-  | 'daily_state'
-  | 'history'
-  | 'reminders'
-  | 'memories'
+  'tasks' | 'habits' | 'daily_state' | 'history' | 'reminders' | 'memories'
 
 // Services a capability MAY need but that live OUTSIDE the transport-agnostic layer (they pull in
 // the owner's Anthropic key, guardrails, etc.). Injected via context so the registry itself

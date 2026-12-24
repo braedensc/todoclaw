@@ -7,8 +7,7 @@ import { supabase } from '../../lib/supabase'
 // contract — a failed lookup is a 200 with ok:false, so `error` here means a REAL failure
 // (unauthenticated, network, the function itself down), never "no such place".
 export type ResolveResult =
-  | { ok: true; label: string }
-  | { ok: false; reason: 'not_found' | 'unavailable' }
+  { ok: true; label: string } | { ok: false; reason: 'not_found' | 'unavailable' }
 
 async function fetchResolve(location: string): Promise<ResolveResult> {
   const { data, error } = await supabase.functions.invoke<ResolveResult>('resolve-location', {
