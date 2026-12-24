@@ -13,7 +13,7 @@
 // The claim/throttle/release RPCs are granted to service_role only, so this function reaches them
 // (and createUser) through the single admin client in _shared/admin.ts.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { corsHeaders, preflight } from '../_shared/cors.ts'
 import { adminClient } from '../_shared/admin.ts'
 import { clientIp } from '../_shared/client-ip.ts'

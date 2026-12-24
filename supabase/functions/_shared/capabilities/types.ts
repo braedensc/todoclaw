@@ -6,7 +6,7 @@
 // and an execute() that returns narratable text. The Anthropic tool-use adapter
 // (../chat-tools.ts) and any future MCP server both consume THIS registry — see ./README.md.
 
-import type { z } from 'npm:zod@4.4.3'
+import type { z } from 'npm:zod@4.6.7'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.108.2'
 // Type-only: the plan SHAPE, not the planner. plan-prompt.ts is pure prompt/schema code — no
 // Anthropic client — so this doesn't pull the model layer into the transport-agnostic registry.

@@ -63,6 +63,15 @@ Deno.test('PlanRequestSchema accepts a valid payload and rejects a malformed one
   assertThrows(() => PlanRequestSchema.parse({ today: 'x' }))
 })
 
+// zod before 4.6.6 wrote one complaint for EVERY wrong entry, over the cap or not: a million of them
+// took over 1 GB of memory (GHSA-mrhx-c7xc-m3w5). Now the cap answers first, with one complaint.
+Deno.test('PlanRequestSchema refuses an oversized list without listing every wrong entry', () => {
+  for (const field of ['tasks', 'recurringDue', 'habits', 'upcoming']) {
+    const result = PlanRequestSchema.safeParse({ ...base, [field]: Array(5000).fill(null) })
+    assertEquals(result.error?.issues.length, 1, field)
+  }
+})
+
 Deno.test('weekday prompt: slots + free-time + fixed commitments + habits + tasks', () => {
   const p = buildUserPrompt(base, schedule, null)
   // The day-of-week rides the opening line, so it survives a null schedule (scheduleContext

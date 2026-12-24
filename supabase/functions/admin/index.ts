@@ -27,7 +27,7 @@
 // freshly read after the write. All require a Bearer token. activeUserCount/effectiveCapMicros are
 // the scaled-cap view (2026-08-20): what precheck actually enforces this period.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { corsHeaders, preflight } from '../_shared/cors.ts'
 import { userClient, requireUser } from '../_shared/auth.ts'
 import { isOwner } from '../_shared/owner.ts'

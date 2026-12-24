@@ -12,7 +12,7 @@
 //     of what the model passes; a kill switch (config.assistant.memoryEnabled) turns writes off.
 // All DB access is the caller's JWT (RLS); user_id is never a parameter. See ./README.md.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { defineCapability, type Capability, type CapabilityContext } from './types.ts'
 import { ok, err, systemErr } from './helpers.ts'
 

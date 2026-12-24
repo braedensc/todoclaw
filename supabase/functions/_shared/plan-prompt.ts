@@ -5,7 +5,7 @@
 // path, firmer "don't cram", and a SCHEMA-ENFORCED output via forced tool use (emit_plan) instead
 // of the original's brittle ```json-fence stripping.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { formatClockTime } from './reminder-content.ts'
 import { sanitizeForPrompt } from './chat-prompt.ts'
 

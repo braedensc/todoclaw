@@ -14,7 +14,7 @@
 // owner_id is set EXPLICITLY to the isOwner()-verified caller (there is no auth.uid() under
 // service role). isOwner() remains the one gate; the DB simply no longer offers a second way in.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { corsHeaders, preflight } from '../_shared/cors.ts'
 import { userClient, requireUser } from '../_shared/auth.ts'
 import { adminClient } from '../_shared/admin.ts'
