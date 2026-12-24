@@ -7,6 +7,8 @@
 //      anon/authenticated leaves RLS "on" yet the table world-open. The static check can't read
 //      policy bodies; this reads pg_policies.
 //   C. RLS on but zero policies — deny-all (safe, but usually a forgotten policy). Warning only.
+//   J. The pre-auth request counter refuses both client roles, still counts for service_role, and
+//      its hourly clean-up deletes what no counter looks at. See runRequestCounterProbe.
 //   I. The client-role EXECUTE surface across the whole schema equals a reviewed list, and the
 //      default ACL promises nothing to client roles on FUTURE functions. This is the one that
 //      catches an upstream default changing under us — the 17.6.1.165 trap, where every migration's
@@ -434,8 +436,6 @@ export const CLIENT_CALLABLE_FUNCTIONS = {
   ai_user_budget_check: ['authenticated'],
   ai_active_user_count: ['authenticated'],
   app_config_get: ['authenticated'],
-  // Pre-auth IP throttle — anon too, because the functions it guards run verify_jwt=false (#311).
-  edge_ip_throttle: ['anon', 'authenticated'],
 }
 
 async function runClientExecuteSurfaceCheck(client, failures) {
@@ -513,6 +513,105 @@ async function runClientExecuteSurfaceCheck(client, failures) {
         `client-callable, and \`revoke … from public\` would not remove it (migration 20260827020000 ` +
         `revokes the default).`,
     )
+  }
+}
+
+// J. The pre-auth request counter (edge_ip_throttle) is server-only, and it still COUNTS.
+//   • The DENIAL side: neither client role may execute it (migration 20261224120000).
+//   • The POSITIVE control: under service_role a budget of 2 lets two calls through and refuses the
+//     third. ipThrottleOk() allows a request when this call fails, so a counter that stopped counting
+//     shows up nowhere else.
+//   • The BOUNDS: overlong keys are cut and still counted as one key, and the hourly job, run here as
+//     it is scheduled, deletes old rows of both counters and keeps the fresh ones.
+// All inside one transaction that is rolled back.
+async function runRequestCounterProbe(client, failures) {
+  const CALL = `select public.edge_ip_throttle($1, $2, 2, 60) as ok`
+  await client.query('begin')
+  try {
+    for (const role of ['authenticated', 'anon']) {
+      await client.query('savepoint sp')
+      await client.query(`set local role ${role}`)
+      let code = null
+      try {
+        await client.query(CALL, ['_probe', '192.0.2.1'])
+      } catch (e) {
+        code = e.code // '42501' = permission denied for function (what we require)
+      }
+      await client.query('rollback to savepoint sp')
+      if (code !== '42501') {
+        failures.push(
+          `request counter: role "${role}" could call edge_ip_throttle — expected permission-denied ` +
+            `(42501), got ${code ?? 'NO error, the call SUCCEEDED'}. Only the Edge Functions' ` +
+            `service-role client may (migration 20261224120000).`,
+        )
+      }
+    }
+
+    const long = 'x'.repeat(1000)
+    await client.query('savepoint sp')
+    try {
+      await client.query('set local role service_role')
+      for (const [label, args] of [
+        ['a normal key', ['_probe', '192.0.2.1']],
+        ['an overlong key', [long, long]],
+      ]) {
+        const verdicts = []
+        for (let i = 0; i < 3; i++) verdicts.push((await client.query(CALL, args)).rows[0].ok)
+        if (verdicts.join() !== 'true,true,false') {
+          failures.push(
+            `request counter: ${label} with a budget of 2 got [${verdicts.join(', ')}] on three calls, ` +
+              `expected [true, true, false] — the per-IP throttle does not count.`,
+          )
+        }
+      }
+      await client.query('reset role')
+
+      const job = await client.query(
+        `select command from cron.job where jobname = 'purge-request-counters' and active`,
+      )
+      if (job.rows.length !== 1) {
+        failures.push(
+          `request counter: the purge-request-counters job is not scheduled — edge_ip_events and ` +
+            `invite_attempts have no upper bound without it.`,
+        )
+      } else {
+        await client.query(
+          `insert into public.edge_ip_events (bucket, ip, at)
+           values ('_probe', '192.0.2.2', now() - interval '2 hours')`,
+        )
+        await client.query(
+          `insert into public.invite_attempts (ip, attempted_at)
+           values ('192.0.2.1', now()), ('192.0.2.2', now() - interval '2 hours')`,
+        )
+        await client.query(job.rows[0].command)
+        const left = await client.query(
+          `select (select count(*)::int from public.edge_ip_events where ip = '192.0.2.1') as fresh_events,
+                  (select count(*)::int from public.edge_ip_events where ip = '192.0.2.2') as old_events,
+                  (select count(*)::int from public.invite_attempts where ip = '192.0.2.1') as fresh_attempts,
+                  (select count(*)::int from public.invite_attempts where ip = '192.0.2.2') as old_attempts`,
+        )
+        const got = JSON.stringify(left.rows[0])
+        const want = JSON.stringify({
+          fresh_events: 2,
+          old_events: 0,
+          fresh_attempts: 1,
+          old_attempts: 0,
+        })
+        if (got !== want) {
+          failures.push(
+            `request counter: after the hourly clean-up the tables hold ${got}, expected ${want}.`,
+          )
+        }
+      }
+    } catch (e) {
+      failures.push(
+        `request counter: the server path FAILED (${e.code} ${e.message}) — requests are not counted ` +
+          `at all, and the denials above would pass vacuously.`,
+      )
+      await client.query('rollback to savepoint sp')
+    }
+  } finally {
+    await client.query('rollback')
   }
 }
 
@@ -598,6 +697,9 @@ async function main() {
     // I. The whole client-role EXECUTE surface in public equals the reviewed list (generalises E+H),
     // and the default ACL does not promise EXECUTE on future functions.
     await runClientExecuteSurfaceCheck(client, failures)
+
+    // J. The pre-auth request counter: server-only, still counting, cleaned every hour.
+    await runRequestCounterProbe(client, failures)
   } finally {
     await client.end()
   }

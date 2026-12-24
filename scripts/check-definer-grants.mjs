@@ -98,12 +98,6 @@ export const DEFINER_GRANT_ALLOWLIST = {
     writesScopedToAuthUid: 'yes',
     note: 'Deletes only the caller’s reminders (`delete … where … and user_id = auth.uid()`).',
   },
-  // NOT user-scoped, and that is correct: a pre-auth IP rate-limiter (#311). Granted to anon too
-  // because the edge functions it guards run with verify_jwt=false.
-  edge_ip_throttle: {
-    writesScopedToAuthUid: 'no',
-    note: 'Writes edge_ip_events — an IP-keyed rate-limit bucket (no user_id), reachable ONLY via this DEFINER fn (table has RLS on, no grants). Runs pre-auth so there is no auth.uid() to scope by; it bounds abuse and fails open. Non-sensitive throttle state. Reviewed (#311).',
-  },
 }
 
 // ─── scan ───────────────────────────────────────────────────────────────────────────────────────

@@ -30,6 +30,10 @@
 //     (pg_column_size / char_length / octet_length). A `length(x) > 0` non-empty check is NOT a size
 //     cap and does not count.
 //   * `public`-schema tables only (the API-reachable schema), same as check-rls.mjs.
+//   * Tables written ONLY through a function are out of scope: no client role holds `insert` on them,
+//     and what bounds them (a key, a limit in the function body, a timed purge) is not something a
+//     text scan can judge. So who may call the function, and what bounds its table, is for review.
+//     For the two request counters check-rls-live.mjs proves both on a real database (check J).
 //
 // Usage:  node scripts/check-write-caps.mjs      # exit 0 = every write-granted table is bounded; 1 = offender(s)
 

@@ -44,8 +44,10 @@ Measured by diffing `pg_proc.proacl` on a stack built from each image against a 
 | 17.6.1.165 | 70 | **69** |
 
 The one correct function is `edge_ip_throttle`, and only because it genuinely wants `anon` +
-`authenticated`. Everything else was reachable by a client role, including every `*_for_user(uuid, …)`
-RPC — `dispatch_inputs_for_user`, `memories_for_user`, `push_subscriptions_for_user`,
+`authenticated`. _(Update 2026-12-24: it no longer does. Migration `20261224120000` made it
+server-only, so the list below has 20 functions.)_
+Everything else was reachable by a client role, including every `*_for_user(uuid, …)` RPC —
+`dispatch_inputs_for_user`, `memories_for_user`, `push_subscriptions_for_user`,
 `save_daily_plan_for_user`, `task_activity_for_user`, `claim_message`, `insert_reminder_message`,
 `mint_invite`. Those take the target `user_id` as an **argument** because their only intended caller is
 an edge function holding `service_role` that has already verified who is asking. Handed to `anon`, they
