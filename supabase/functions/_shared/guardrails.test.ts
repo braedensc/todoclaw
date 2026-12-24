@@ -178,7 +178,7 @@ Deno.test('recordUsage binds the budget add to the usage id (M2)', async () => {
     auth: { getUser: () => Promise.resolve({ data: { user: null }, error: null }) },
   } as unknown as SupabaseClient
 
-  await recordUsage(client, 'usage-123', 2000, 500, 'chat')
+  await recordUsage(client, client, 'usage-123', 2000, 500, 'chat')
 
   const add = calls.find((c) => c.name === 'ai_budget_add')
   assertEquals(add?.args, { p_usage_id: 'usage-123', p_micros: costMicros(2000, 500) })
@@ -193,6 +193,32 @@ Deno.test('recordUsage binds the budget add to the usage id (M2)', async () => {
     p_cache_read: 0,
   })
 })
+
+Deno.test(
+  "recordUsage books the cost through the server's client, never the caller's",
+  async () => {
+    // ai_budget_add is granted to service_role only (20261224140000). Through the caller's client it
+    // would be refused, and because the bookkeeping is best-effort nobody would see that: the spend
+    // would just stop counting.
+    _resetConfigCache()
+    const names = { caller: [] as string[], server: [] as string[] }
+    const recording = (who: 'caller' | 'server') =>
+      ({
+        rpc(name: string) {
+          names[who].push(name)
+          const data = name === 'ai_user_budget_check' ? 10_000_000 : null
+          return Promise.resolve({ data, error: null })
+        },
+        auth: { getUser: () => Promise.resolve({ data: { user: null }, error: null }) },
+      }) as unknown as SupabaseClient
+
+    await recordUsage(recording('caller'), recording('server'), 'usage-s', 2000, 500, 'chat')
+
+    assertEquals(names.server, ['ai_budget_add'])
+    assertEquals(names.caller.includes('ai_budget_add'), false)
+    assertEquals(names.caller.includes('ai_usage_record_tokens'), true)
+  },
+)
 
 Deno.test('recordUsage forwards the cache counts — RPC params AND the priced add', async () => {
   // The core invariant of the caching PR: shipping cache_control without this forwarding silently
@@ -210,7 +236,7 @@ Deno.test('recordUsage forwards the cache counts — RPC params AND the priced a
     auth: { getUser: () => Promise.resolve({ data: { user: null }, error: null }) },
   } as unknown as SupabaseClient
 
-  await recordUsage(client, 'usage-cc', 2000, 500, 'chat', 'claude-sonnet-5', 12_000, 4_000)
+  await recordUsage(client, client, 'usage-cc', 2000, 500, 'chat', 'claude-sonnet-5', 12_000, 4_000)
 
   const tokens = calls.find((c) => c.name === 'ai_usage_record_tokens')
   assertEquals(tokens?.args, {
@@ -244,7 +270,7 @@ Deno.test(
       auth: { getUser: () => Promise.resolve({ data: { user: null }, error: null }) },
     } as unknown as SupabaseClient
 
-    await recordUsage(client, 'usage-h', 2000, 500, 'chat', 'claude-haiku-4-5')
+    await recordUsage(client, client, 'usage-h', 2000, 500, 'chat', 'claude-haiku-4-5')
     const add = calls.find((c) => c.name === 'ai_budget_add')
     assertEquals(add?.args, {
       p_usage_id: 'usage-h',

@@ -49,11 +49,9 @@ describe('notification_candidates (latest definition) excludes anonymous users',
   })
 
   it('keeps the enabled + ≥1-subscription gates from the original definition', () => {
-    // Byte-for-byte behavior for authenticated users is an acceptance criterion — the new filter
-    // is additive, so the two original gates must still be present in the same shape.
-    expect(body).toMatch(
-      /coalesce\(\(us\.config\s*->\s*'notifications'\s*->>\s*'enabled'\)::boolean,\s*false\)\s*=\s*true/,
-    )
+    // The filter above is additive, so the two original gates must still be there. The switch is
+    // compared as text since 20261224130000: a cast raises on a value it can't read, for everybody.
+    expect(body).toMatch(/\(us\.config\s*->\s*'notifications'\s*->>\s*'enabled'\)\s*=\s*'true'/)
     expect(body).toMatch(
       /exists\s*\(\s*select\s+1\s+from\s+public\.push_subscriptions\s+ps\s+where\s+ps\.user_id\s*=\s*us\.user_id\s*\)/i,
     )

@@ -5,7 +5,8 @@
 //
 // The ONE deliberate exception is adminClient() below (ADR 2026-07-13-persistent-chats): chat
 // transcript persistence goes through service_role-fenced SECURITY DEFINER RPCs so the browser can
-// never forge an assistant turn. It is used ONLY for those RPCs — never for a tool write.
+// never forge an assistant turn. Other server-only RPCs reach the database the same way: the weather
+// cache, and ai_budget_add (what an AI call cost). It is used ONLY for such RPCs — never for a tool write.
 //
 // SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY are auto-injected into every Edge
 // Function by the platform (no secret to set). The Authorization header is forwarded from the request.
@@ -20,9 +21,9 @@ export function userClient(req: Request): SupabaseClient {
   })
 }
 
-// Service-role client (BYPASSRLS). Reserved for calling the chat-transcript DEFINER RPCs, which are
-// fenced to service_role and stamp role/user_id server-side — the browser has no write path to the
-// chat tables, so an assistant turn cannot be forged. NEVER use this for a model-driven tool write;
+// Service-role client (BYPASSRLS). Reserved for calling DEFINER RPCs that are fenced to service_role,
+// first of all the chat-transcript ones, which stamp role/user_id server-side — the browser has no write
+// path to the chat tables, so an assistant turn cannot be forged. NEVER use this for a model-driven tool write;
 // those stay on userClient (RLS). The RPCs additionally fence every session to the passed user id.
 export function adminClient(): SupabaseClient {
   return createClient(

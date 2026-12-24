@@ -48,10 +48,6 @@ const EXPOSED_ROLES = ['anon', 'authenticated', 'public']
 //                  weather_cache_put shape — allowed only with an explicit, reviewed rationale.
 // A new DEFINER-granted-to-users function absent from this map fails CI until a human adds it here.
 export const DEFINER_GRANT_ALLOWLIST = {
-  ai_budget_add: {
-    writesScopedToAuthUid: 'yes',
-    note: 'Per-user ledger (ai_user_budget_ledger) keyed on v_uid=auth.uid(); the global-pool increment (ai_budget_ledger) is bound to a caller-OWNED ai_usage row and clamped ≤$0.20/call.',
-  },
   ai_budget_check: {
     writesScopedToAuthUid: 'read-only',
     note: 'Reads the budget ledgers to answer the kill-switch/sub-cap check; no writes.',

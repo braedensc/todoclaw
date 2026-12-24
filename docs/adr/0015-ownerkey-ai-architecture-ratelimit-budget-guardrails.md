@@ -63,6 +63,12 @@ caller's own and unbilled (`ai_usage.billed_at`), and bills it at most once — 
 only in step with real, sub-capped usage. See ADR 2026-07-13-babyclaw-budget-invite-hardening (which
 also closes the owner-only-invite bypass, L3).
 
+**Cost is booked by the server only (2026-12-24, TOD-209).** Only the server knows what a call cost, so
+`ai_budget_add` is now granted to `service_role` alone (`20261224140000_ai_cost_booked_by_server_only.sql`)
+and `recordUsage` reaches it through `adminClient()`. That is the one exception to "no service-role key"
+above: the checks before a call still run under the caller's JWT. The usage-row binding stays, and the
+ledger that moves is the one of the row's owner.
+
 **Verified.** `supabase db reset` applies the migration; a psql proof confirms the rate-limit
 raises after N, the kill-switch returns negative remaining once over cap, `ai_budget_ledger` is
 `permission denied` for `authenticated`, and the DEFINER functions raise for an anon caller.

@@ -146,7 +146,8 @@ Deno.serve(async (req) => {
     ? TOOL_DEFS
     : TOOL_DEFS.filter((t) => !MEMORY_TOOL_NAMES.has(t.name))) as unknown as Anthropic.Tool[]
 
-  // Tool DB writes go through the caller JWT (RLS). Transcript persistence uses the admin client.
+  // Tool DB writes go through the caller JWT (RLS). Transcript persistence and the booking of what
+  // the call cost use the admin client.
   const toolCtx: ToolContext = {
     client,
     timeZone,
@@ -165,6 +166,7 @@ Deno.serve(async (req) => {
         try {
           await recordUsage(
             client,
+            admin,
             gate.usageId,
             inTok,
             outTok,

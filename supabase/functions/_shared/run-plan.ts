@@ -155,6 +155,7 @@ export async function runPlanForUser(
     )
     await recordUsage(
       client,
+      adminClient(),
       gate.usageId,
       usage.input,
       usage.output,

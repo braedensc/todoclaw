@@ -4,10 +4,11 @@
 //   • Per-user RATE LIMITS (ai_usage_check_and_record — SECURITY DEFINER since 20260722170000,
 //     which also revoked ai_usage's direct INSERT/UPDATE grants: the RPCs are the only write path).
 //   • A global monthly BUDGET KILL-SWITCH in micro-dollars (ai_budget_check / ai_budget_add,
-//     SECURITY DEFINER — the only path to the no-grant ai_budget_ledger; no service-role key).
+//     SECURITY DEFINER — the only path to the no-grant ai_budget_ledger).
 //
-// All calls go through the CALLER's JWT client (auth.ts), so auth.uid() inside the SQL is the
-// real user and is never a parameter. The caps/limits are OWNER-TUNABLE at runtime: loadConfig()
+// The checks go through the CALLER's JWT client (auth.ts), so auth.uid() inside the SQL is the
+// real user and is never a parameter. Booking what a call cost is the server's job alone: that one
+// RPC goes through adminClient(). The caps/limits are OWNER-TUNABLE at runtime: loadConfig()
 // reads them from app_config (Admin panel), falling back to the constants below on any read failure.
 
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.108.2'
@@ -144,11 +145,13 @@ export async function precheck(client: SupabaseClient, feature: Feature): Promis
 // the month ledgers via ai_budget_add — which now advances BOTH the global pool and the caller's
 // per-user sub-cap, and clamps the amount server-side (rejects negatives, caps at the per-call
 // ceiling). The add is BOUND to this call's usageId (M2, 2026-07-13 audit): the ledger moves only in
-// step with a real, rate-limited usage row, billed at most once — a direct RPC caller can no longer
-// spam the global kill-switch. Best-effort; failures are swallowed so a guardrail-bookkeeping hiccup
-// never fails the user's already-completed request.
+// step with a real, rate-limited usage row, billed at most once. Best-effort; failures are swallowed
+// so a guardrail-bookkeeping hiccup never fails the user's already-completed request.
 export async function recordUsage(
   client: SupabaseClient,
+  // The server's own client, adminClient(): ai_budget_add is granted to service_role only
+  // (20261224140000), because only the server knows what the call cost.
+  server: SupabaseClient,
   usageId: string,
   inputTokens: number,
   outputTokens: number,
@@ -169,7 +172,7 @@ export async function recordUsage(
     p_cache_creation: cacheWriteTokens,
     p_cache_read: cacheReadTokens,
   })
-  await client.rpc('ai_budget_add', {
+  await server.rpc('ai_budget_add', {
     p_usage_id: usageId,
     p_micros: costMicros(inputTokens, outputTokens, model, cacheWriteTokens, cacheReadTokens),
   })

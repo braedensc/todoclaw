@@ -15,6 +15,8 @@
 //      anon key against a self-contained secured/open control PAIR (no app tables touched): the
 //      secured table (RLS on, no policy) must return nothing, and the open table (no RLS) MUST
 //      return its row, so the probe can never pass vacuously.
+//   K. One malformed row never stops a job that serves everybody. See runMessageSweepProbe.
+//   L. Only the server books what an AI call cost. See runAiCostServerOnlyProbe.
 //
 // Boundary: this proves anon (pre-login) cannot read, and flags world-open policies. It does NOT
 // simulate one logged-in user reading another's rows — that owner-scoping (user_id = auth.uid()) is
@@ -191,6 +193,221 @@ async function runWeatherCacheGrantProbe(client, failures) {
       failures.push(
         `weather_cache grant: service_role could NOT call weather_cache_put (${ctrlErr}) — the ` +
           `legitimate server write path is broken (the denials above would pass vacuously).`,
+      )
+    }
+  } finally {
+    await client.query('rollback')
+  }
+}
+
+// K. One malformed row never stops a job that serves everybody (migration 20261224130000). The minute
+// jobs each run ONE query over all users, and read values that clients write themselves. For every kind
+// of value they read, this puts one user with an unusable one beside a healthy one and requires that
+//   • the sweep runs, and still finds the healthy user (so a sweep that finds nobody fails too);
+//   • the malformed row is handled as well, not just skipped by luck of the plan.
+// Then next_recurring_fire_at is compared with a plain search over every occurrence, because the
+// migration changed how it searches. All inside one transaction that is rolled back.
+async function runMessageSweepProbe(client, failures) {
+  const one = async (sql, params) => (await client.query(sql, params)).rows[0]
+  const TODAY = `(now() at time zone 'UTC')::date`
+  // A user with everything the sweeps look at. `over` replaces single values by malformed ones.
+  const addUser = async (over = {}) => {
+    const { id: uid } = await one(
+      `insert into auth.users (id) values (gen_random_uuid()) returning id`,
+    )
+    await client.query(
+      `insert into public.user_schedule (user_id, timezone, config) values ($1, $2, $3)`,
+      [uid, over.timezone ?? 'UTC', over.config ?? { notifications: { enabled: true } }],
+    )
+    await client.query(
+      `insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values ($1, $2, 'k', 'a')`,
+      [uid, `https://push.invalid/${uid}`],
+    )
+    const reminder = async (recurring, due, firedAgo) => {
+      const { id: task } = await one(
+        `insert into public.tasks (user_id, text, due, due_time, recurring)
+         values ($1, '_probe', coalesce($2::date, ${TODAY} - 1), '00:00', $3) returning id`,
+        [uid, due, recurring],
+      )
+      const { id } = await one(
+        `insert into public.task_reminders (user_id, task_id, offset_minutes, fire_at)
+         values ($1, $2, 0, now() - $3::interval) returning id`,
+        [uid, task, firedAgo],
+      )
+      return { id, task }
+    }
+    const due = await reminder(null, null, '1 minute')
+    const stale = await reminder(over.recurring ?? { frequencyDays: 1 }, over.due, '2 hours')
+    if (over.done) {
+      await client.query(
+        `insert into public.daily_state (user_id, date, done) values ($1, ${TODAY}, $2)`,
+        [uid, { [due.task]: over.done }],
+      )
+    }
+    return { uid, due: due.id, stale: stale.id }
+  }
+  const has = (rows, key, value) => rows.some((r) => r[key] === value)
+
+  await client.query('begin')
+  try {
+    const good = await addUser()
+    for (const [label, over] of [
+      ['nothing malformed', {}],
+      ['a switch that is neither on nor off', { config: { notifications: { enabled: 'maybe' } } }],
+      ['settings of another shape', { config: { notifications: 'on' } }],
+      ['a done mark that is neither yes nor no', { done: 'maybe' }],
+      ['an unknown time zone', { timezone: 'Nowhere/Nothing' }],
+      ['a cadence past the end of the calendar', { recurring: { frequencyDays: 2147483647 } }],
+      ['a cadence of zero', { recurring: { frequencyDays: 0 } }],
+      ['no cadence at all', { recurring: {} }],
+      ['an anchor two thousand years back', { due: '0001-01-01' }],
+      ['an endless anchor', { due: '-infinity' }],
+    ]) {
+      await client.query('savepoint sp')
+      try {
+        const bad = await addUser(over)
+        const candidates = (await client.query(`select * from public.notification_candidates()`))
+          .rows
+        const due = (await client.query(`select * from public.due_task_reminders(2000)`)).rows
+        await client.query(`select public.expire_stale_reminders()`)
+        const ahead = (
+          await client.query(
+            `select id from public.task_reminders where id = any($1::uuid[]) and fire_at > now()`,
+            [[good.stale, bad.stale]],
+          )
+        ).rows
+        const wrong = [
+          !has(candidates, 'user_id', good.uid) && 'the healthy user gets no daily message',
+          has(candidates, 'user_id', bad.uid) !== !over.config &&
+            'the user with the malformed row is on the wrong side of the switch',
+          !has(due, 'id', good.due) && 'the healthy user gets no reminder',
+          !has(due, 'id', bad.due) && 'the reminder of the malformed row is not due',
+          !has(ahead, 'id', good.stale) && "the healthy user's repeating reminder did not move on",
+          !has(ahead, 'id', bad.stale) &&
+            'the repeating reminder of the malformed row did not move on',
+        ].filter(Boolean)
+        for (const w of wrong) failures.push(`message sweeps: with ${label}, ${w}.`)
+      } catch (e) {
+        failures.push(
+          `message sweeps: with ${label} in ONE row a sweep raised (${e.code} ${e.message}) — it runs ` +
+            `for everybody, so nobody would get their messages (migration 20261224130000).`,
+        )
+      }
+      await client.query('rollback to savepoint sp')
+    }
+
+    // The bounded search gives the same answer as looking at every occurrence from the anchor on.
+    const { n, wrong } = await one(
+      `with cases as (
+         select ${TODAY} + d as due, d, f, o, tz
+           from unnest(array[-4000, -365, -91, -31, -30, -8, -7, -2, -1, 0, 1, 5]) d,
+                unnest(array[1, 2, 7, 30, 365]) f,
+                unnest(array[0, 60, 1440, 40320]) o,
+                unnest(array['UTC', 'America/New_York', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']) tz
+       ), wanted as (
+         select c.*, (
+           select min(x.fire)
+             from generate_series(0, greatest(-d, 0) / f + 45) k,
+                  lateral (
+                    select (((c.due + k * c.f)::timestamp + time '09:30') at time zone c.tz)
+                           - make_interval(mins => c.o) as fire
+                  ) x
+            where x.fire > now()
+         ) as fire
+           from cases c
+       )
+       select count(*)::int as n,
+              (count(*) filter (
+                where public.next_recurring_fire_at(due, time '09:30', f, o, tz) is distinct from fire
+              ))::int as wrong
+         from wanted`,
+    )
+    if (n !== 960 || wrong !== 0) {
+      failures.push(
+        `message sweeps: next_recurring_fire_at disagrees with a plain search in ${wrong} of ${n} cases ` +
+          `(expected 0 of 960).`,
+      )
+    }
+  } finally {
+    await client.query('rollback')
+  }
+}
+
+// L. Only the server books what an AI call cost (migration 20261224140000). ai_budget_add moves the pool
+// that everybody shares, so neither client role may call it, not even for a usage row of its own. Then
+// the positive control: service_role can, the pool and the row's owner move by the same amount, and a
+// second add for the same row moves nothing. All inside one transaction that is rolled back.
+async function runAiCostServerOnlyProbe(client, failures) {
+  const one = async (sql, params) => (await client.query(sql, params)).rows[0]
+  await client.query('begin')
+  try {
+    const { id: uid } = await one(
+      `insert into auth.users (id) values (gen_random_uuid()) returning id`,
+    )
+    const { id: usage } = await one(
+      `insert into public.ai_usage (user_id, feature) values ($1, '_probe') returning id`,
+      [uid],
+    )
+    // Both ledgers for this month, as whole numbers (the driver returns bigint as text).
+    const ledgers = async () => {
+      const { pool, own } = await one(
+        `select (select coalesce(sum(spent_micros), 0) from public.ai_budget_ledger where period = m.p) as pool,
+                (select coalesce(sum(spent_micros), 0) from public.ai_user_budget_ledger
+                  where period = m.p and user_id = $1) as own
+           from (select to_char(now() at time zone 'utc', 'YYYY-MM') as p) m`,
+        [uid],
+      )
+      return { pool: Number(pool), own: Number(own) }
+    }
+    // The error code of one add as `role`, or null when it went through.
+    const add = async (role, id) => {
+      await client.query('savepoint sp')
+      let code = null
+      try {
+        await client.query(`set local role ${role}`)
+        await client.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid])
+        await client.query(`select public.ai_budget_add($1, 1000)`, [id])
+      } catch (e) {
+        code = e.code
+        await client.query('rollback to savepoint sp')
+      }
+      await client.query('reset role')
+      return code
+    }
+
+    const start = await ledgers()
+    for (const role of ['authenticated', 'anon']) {
+      const code = await add(role, usage)
+      if (code !== '42501') {
+        failures.push(
+          `ai_budget_add: role "${role}" could book a cost — expected permission-denied (42501), got ` +
+            `${code ?? 'NO error, the call SUCCEEDED'}. It must be service_role-only (migration 20261224140000).`,
+        )
+      }
+    }
+    const moved = []
+    for (const [label, id, wanted, pool, own] of [
+      ['the first add', usage, null, 1000, 1000],
+      ['a second add for the same call', usage, null, 1000, 1000],
+      [
+        'an add for a call that never was',
+        '00000000-0000-4000-8000-000000000000',
+        'P0001',
+        1000,
+        1000,
+      ],
+    ]) {
+      const code = await add('service_role', id)
+      const now = await ledgers()
+      if (code !== wanted || now.pool - start.pool !== pool || now.own - start.own !== own)
+        moved.push(
+          `${label} gave ${code ?? 'no error'}, pool +${now.pool - start.pool}, user +${now.own - start.own}`,
+        )
+    }
+    if (moved.length) {
+      failures.push(
+        `ai_budget_add: the server path is wrong (${moved.join('; ')}) — expected one booking of 1000 for ` +
+          `the pool and for the row's owner, and none after it.`,
       )
     }
   } finally {
@@ -430,7 +647,6 @@ export const CLIENT_CALLABLE_FUNCTIONS = {
   ai_usage_check_and_record: ['authenticated'],
   ai_usage_record_tokens: ['authenticated'],
   ai_budget_check: ['authenticated'],
-  ai_budget_add: ['authenticated'],
   ai_user_budget_check: ['authenticated'],
   ai_active_user_count: ['authenticated'],
   app_config_get: ['authenticated'],
@@ -584,6 +800,12 @@ async function main() {
 
     // E. weather_cache RPCs are service_role-only (needs only the DB connection).
     await runWeatherCacheGrantProbe(client, failures)
+
+    // K. A malformed row concerns its own user only: the jobs that serve everybody still run.
+    await runMessageSweepProbe(client, failures)
+
+    // L. What an AI call cost is booked by the server only.
+    await runAiCostServerOnlyProbe(client, failures)
 
     // F. ai_usage direct writes are revoked; the DEFINER guardrail RPCs are the only write path.
     await runAiUsageGrantProbe(client, failures)

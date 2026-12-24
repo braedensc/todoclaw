@@ -18,6 +18,7 @@
 --     precheck blocks the creation of new usage rows (ai_usage_check_and_record is never reached).
 --     So a single account can add at most ~its $10 slice to the GLOBAL pool — never the whole $20 —
 --     and only by actually consuming its own rate-limited calls. The standalone amplification is gone.
+--     (Since 20261224140000 ai_budget_add is service_role-only; this bound rests on that grant too.)
 --   • The cost is still supplied + clamped exactly as before ($0.20 per-call ceiling, negatives
 --     rejected); binding to a usage row is an ADDITIONAL gate, not a change to the cost model.
 --

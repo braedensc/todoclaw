@@ -165,8 +165,8 @@ The blocker set. Each is a hard prerequisite the moment a stranger can create an
 1. **Automated cross-tenant RLS tests** — prove user B can't read/write user A's rows on all
    17 tables. Zero coverage today; one silent policy regression = mass leak. *The single most
    important control — cheap, do it first.*
-2. **Isolated per-tier AI budget buckets** — kill the shared-pool DoS. `ai_budget_add` (granted
-   to `authenticated`) writes the **global** ledger, so two public users at the $10/user cap
+2. **Isolated per-tier AI budget buckets** — kill the shared-pool DoS. `ai_budget_add` (server-only
+   since `20261224140000`) writes the **global** ledger, so two public users at the $10/user cap
    exhaust the $20 global cap and pause AI for everyone. (Converges with Phase 0.)
 3. **Privacy Policy + Terms of Service** (+ subprocessor disclosure / DPAs: Anthropic, Supabase,
    Vercel, Sentry) — legal gate before confessional-PII accounts exist. A G2 trigger, not G3.

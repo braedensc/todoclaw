@@ -51,8 +51,8 @@ Backed by `supabase/migrations/20260624010000_ai_usage_and_budget.sql`:
 - **Global monthly budget kill-switch** — `ai_budget_ledger` (one row per `YYYY-MM`, **no
   grants/policies** → unreachable by app roles) read/written only by `ai_budget_check` /
   `ai_budget_add` (SECURITY DEFINER). $20/month cap; when tripped, every AI endpoint refuses.
-  This keeps the **service-role key out of the functions entirely** — the ledger is reached via
-  these RPCs under the caller's JWT, never an admin client.
+  The checks run under the caller's JWT. What a call cost is booked by the **server only**:
+  `ai_budget_add` is granted to `service_role`, and `recordUsage` takes `adminClient()` for it.
 - **Per-user spend cap + owner alert** — a per-user monthly sub-cap (`ai_user_budget_ledger`,
   `$10`, ADR from the 2026-07-06 audit) BLOCKS one account from draining the shared pool. On top of
   that, `_shared/spend-alert.ts` DETECTS abuse: `recordUsage` pages the owner once, via

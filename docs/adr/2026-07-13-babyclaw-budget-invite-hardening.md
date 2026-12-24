@@ -54,6 +54,10 @@ acceptable rare-case cost. Adding a recovery RPC with no admin-UI caller would b
 
 Migration: `20260713010000_ai_budget_add_bind_usage.sql`.
 
+**Update 2026-12-24 (TOD-209).** Booking a cost is a server-only step now: `ai_budget_add` is granted to
+`service_role` alone (`20261224140000_ai_cost_booked_by_server_only.sql`). The bounds in this section rest
+on that grant as well as on the usage row.
+
 ## L3 — any authenticated user could mint invite codes (authorization)
 
 **Hole.** `generate-invite` is owner-only (`isOwner`), but it inserted under the caller's JWT and
