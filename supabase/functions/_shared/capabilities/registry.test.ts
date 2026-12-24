@@ -6,7 +6,7 @@
 //
 // Run: deno test --no-check supabase/functions/_shared/capabilities/registry.test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1'
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { CAPABILITIES, capabilityByName } from './registry.ts'
 import { TOOL_DEFS, DESTRUCTIVE, executeTool, destructiveSummary } from '../chat-tools.ts'
 import type { ToolContext } from '../chat-tools.ts'

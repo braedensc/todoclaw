@@ -17,7 +17,7 @@
 // Auth is checked BEFORE the body is read: the post-deploy smoke in deploy.yml POSTs `{}` with no
 // token and fails the deploy on a 5xx, so the unauthenticated path must land on a clean 401.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { corsHeaders, preflight } from '../_shared/cors.ts'
 import { userClient, requireUser } from '../_shared/auth.ts'
 import { resolveLocation } from '../_shared/weather.ts'

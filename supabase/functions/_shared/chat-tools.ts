@@ -9,7 +9,7 @@
 // model never supplies user_id. A future MCP server consumes the SAME registry via its own adapter.
 
 import type Anthropic from 'npm:@anthropic-ai/sdk@0.105.0'
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { CAPABILITIES, capabilityByName, DESTRUCTIVE } from './capabilities/registry.ts'
 import type { CapabilityContext, MutationDomain } from './capabilities/types.ts'
 

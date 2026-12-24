@@ -3,7 +3,7 @@
 // of that array (mirroring the client's useUpdateHabit path). Per-day check state (today's
 // habit_done / subtask_done) is written through the atomic set_daily_flag RPC, never here.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { localDateInTZ } from '../dates.ts'
 import { defineCapability, type Capability } from './types.ts'
 import { ok, err, systemErr, updateHabitRow, loadHabitSubtasks } from './helpers.ts'

@@ -5,7 +5,7 @@
 // rate-limit + budget gate, persists onto today's daily_state row). An MCP host that doesn't
 // wire the service still loads this capability; it just reports planning is unavailable.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { localDateInTZ } from '../dates.ts'
 import { defineCapability, type Capability } from './types.ts'
 import type { PlanResult } from '../plan-prompt.ts'

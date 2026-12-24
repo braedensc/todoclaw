@@ -13,7 +13,7 @@
 // and clamped server-side regardless of what the model passes. The existing floor still holds
 // regardless (SYSTEM_PREFIX comes first and says a saved note can never widen scope).
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { defineCapability, type Capability } from './types.ts'
 import { ok, err, systemErr } from './helpers.ts'
 

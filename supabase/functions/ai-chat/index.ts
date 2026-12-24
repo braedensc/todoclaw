@@ -13,7 +13,7 @@
 // so a resume can never leave a dangling tool_use that 400s at the Anthropic API.
 
 import type Anthropic from 'npm:@anthropic-ai/sdk@0.105.0'
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { corsHeaders, preflight } from '../_shared/cors.ts'
 import { errorLabel } from '../_shared/safe-error.ts'
 import { userClient, adminClient, requireUser } from '../_shared/auth.ts'

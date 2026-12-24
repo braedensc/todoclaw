@@ -4,7 +4,7 @@
 // through log_task_work (progress, never completion). Destructive tools (complete_task,
 // delete_task) are flagged here — the adapter never trusts the model's belief about that.
 
-import { z } from 'npm:zod@4.4.3'
+import { z } from 'npm:zod@4.6.7'
 import { daysUntilInTZ, localDateInTZ } from '../dates.ts'
 import { recurringCompletion, recurringDoneToday, recurringRestore } from '../recurring-status.ts'
 import { formatOffset } from '../reminder-content.ts'
