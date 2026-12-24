@@ -58,9 +58,10 @@ CORS preflight reaches it; auth is verified **in-function** and RLS isolates dat
 ## 2. Per-IP throttles (pre-auth flood guards)
 
 Coarse ceilings checked **before** auth. Limits are **hardcoded constants** at each call site
-(not owner-tunable). Backed by DEFINER RPCs over no-grant tables (`edge_ip_events`,
-`invite_attempts`). IP source: `cf-connecting-ip` → `x-real-ip` → **rightmost** X-Forwarded-For
-(never the spoofable leftmost).
+(not owner-tunable). Backed by DEFINER RPCs that only `service_role` may execute, over no-grant
+tables (`edge_ip_events`, `invite_attempts`). The tables do not bound themselves: the hourly
+`purge-request-counters` job deletes rows older than an hour. IP source: `cf-connecting-ip` →
+`x-real-ip` → **rightmost** X-Forwarded-For (never the spoofable leftmost).
 
 | Function / bucket | Limit | Window | On limiter error |
 |---|---|---|---|
@@ -73,7 +74,8 @@ Coarse ceilings checked **before** auth. Limits are **hardcoded constants** at e
 | `resolve-location` | *(none)* | — | — |
 | `dispatch-*` | *(none — secret-gated, single infra IP)* | — | — |
 
-Files: `ip-throttle.ts`, `client-ip.ts`, migration `*_edge_ip_throttle.sql`;
+Files: `ip-throttle.ts`, `client-ip.ts`, migrations `*_edge_ip_throttle.sql` and
+`*_request_counters_server_only.sql`;
 `redeem-invite/index.ts` (`THROTTLE_LIMIT`/`THROTTLE_WINDOW_SECONDS`), `invites.sql` (`invite_throttle`).
 
 ---
@@ -237,8 +239,8 @@ grid x/y 0–1 · commitments array 12 · recurring cadence 1–365 (client UI).
   `ai_budget_ledger`, `ai_user_budget_ledger`, `weather_cache`, `invite_attempts`, `app_config`,
   and `edge_ip_events`.
 - **DEFINER RPCs fenced to `service_role` only** (system/cron path, un-callable by the anon key):
-  invite lifecycle, dispatch RPCs, reminder sweep, chat transcript writes, admin roster reads,
-  per-user guardrail-system RPCs, `memories_for_user`.
+  invite lifecycle, both request counters, dispatch RPCs, reminder sweep, chat transcript writes,
+  admin roster reads, per-user guardrail-system RPCs, `memories_for_user`.
 
 ---
 

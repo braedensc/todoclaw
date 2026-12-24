@@ -6,19 +6,15 @@
 // IP is turned away cheaply. Keyed on a spoof-resistant IP (client-ip.ts) and a per-function `bucket`;
 // the counting/recording is the edge_ip_throttle DEFINER RPC (20260722162000_edge_ip_throttle.sql).
 //
+// The RPC is SERVER-ONLY (20261224120000): only service_role may execute it, so it goes through
+// adminClient() and through nothing else. The caller's JWT plays no part — this runs before auth.
+//
 // FAILS OPEN: a throttle-bookkeeping hiccup — or the RPC not being deployed yet — returns "allowed"
 // rather than breaking a legitimate request. Availability of the real feature outranks this guard.
 
-import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.108.2'
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.108.2'
+import { adminClient } from './admin.ts'
 import { clientIp } from './client-ip.ts'
-
-// A throttle call must not depend on the caller's JWT (the point is to run before auth, on possibly
-// unauthenticated requests), so it goes through a plain anon client. The RPC is granted to anon.
-function anonClient(): SupabaseClient {
-  return createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_ANON_KEY') ?? '', {
-    auth: { persistSession: false, autoRefreshToken: false },
-  })
-}
 
 /**
  * True if the request is within its per-IP budget for `bucket` (window `windowSeconds`), false if the
@@ -29,7 +25,7 @@ export async function ipThrottleOk(
   bucket: string,
   limit: number,
   windowSeconds: number,
-  client: SupabaseClient = anonClient(),
+  client: SupabaseClient = adminClient(),
 ): Promise<boolean> {
   const ip = clientIp(req)
   if (!ip) return true // unknown IP ⇒ don't throttle (the RPC would allow it anyway)

@@ -49,3 +49,34 @@ Deno.test('ipThrottleOk — RPC error fails OPEN (allowed)', async () => {
   const { client } = stubClient({ error: { message: 'boom' } })
   assert(await ipThrottleOk(reqWithIp('9.9.9.9'), 'ai-chat', 240, 60, client))
 })
+
+// Every other test injects a client, and a refused call lets the request through: with the wrong key
+// here nothing would be counted, and nothing would look wrong.
+Deno.test('ipThrottleOk — counts with the server key, the only one the RPC accepts', async () => {
+  const env = {
+    SUPABASE_URL: 'https://project.example',
+    SUPABASE_ANON_KEY: 'browser',
+    SUPABASE_SERVICE_ROLE_KEY: 'server',
+  }
+  const envBefore = Object.keys(env).map((name) => [name, Deno.env.get(name)] as const)
+  const fetchBefore = globalThis.fetch
+  const sent: Request[] = []
+  for (const [name, value] of Object.entries(env)) Deno.env.set(name, value)
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+    sent.push(new Request(input, init))
+    return Promise.resolve(Response.json(false))
+  }
+  try {
+    assertEquals(await ipThrottleOk(reqWithIp('9.9.9.9'), 'ai-chat', 240, 60), false)
+  } finally {
+    globalThis.fetch = fetchBefore
+    for (const [name, value] of envBefore) {
+      if (value === undefined) Deno.env.delete(name)
+      else Deno.env.set(name, value)
+    }
+  }
+  assertEquals(sent.length, 1)
+  assertEquals(sent[0].url, 'https://project.example/rest/v1/rpc/edge_ip_throttle')
+  assertEquals(sent[0].headers.get('apikey'), 'server')
+  assertEquals(sent[0].headers.get('authorization'), 'Bearer server')
+})
