@@ -83,7 +83,17 @@ function isPlaced(
 export function useGrid(gridRef: RefObject<HTMLDivElement>) {
   const isMobile = useIsMobile()
 
-  const { data: tasks = [] } = useTasks()
+  const tasksQuery = useTasks()
+  const { data: tasks = [] } = tasksQuery
+  // An empty `tasks` alone can't tell "no tasks" from "no answer". A failed load being tried again
+  // counts as loading, so a retry shows. Offline it isn't sent but waits (`isPaused`), and the
+  // board says so under its failure message.
+  const tasksState: 'loading' | 'failed' | 'ready' =
+    tasksQuery.isLoading || (tasksQuery.isError && tasksQuery.isFetching)
+      ? 'loading'
+      : tasksQuery.isError || !tasksQuery.data
+        ? 'failed'
+        : 'ready'
   const timeZone = useTimeZone()
   const { data: daily } = useDailyState(timeZone)
   const doneToday = daily?.done
@@ -448,6 +458,9 @@ export function useGrid(gridRef: RefObject<HTMLDivElement>) {
   return {
     // Data
     timeZone,
+    tasksState,
+    retryTasks: tasksQuery.refetch,
+    retryWaits: tasksQuery.isPaused,
     placedTasks,
     pendingTasks,
     clusters,

@@ -13,7 +13,7 @@ import { BACKGROUND_DISMISS_ATTR } from '../../hooks/use-background-dismiss'
 // staging tray) in `NewItemStrip`, which lives in the input widget above the grid. This harness
 // wires them back together exactly as WorkArea does, so these behavioural tests exercise the same
 // integration.
-function GridHarness() {
+function GridHarness({ onSeeExample }: { onSeeExample?: () => void }) {
   const gridRef = useRef<HTMLDivElement>(null)
   const grid = useGrid(gridRef)
   // GridSurface calls useConfirm (its delete is now confirm-gated, B9), so the tree needs a real
@@ -30,6 +30,7 @@ function GridHarness() {
         onSelectView={() => {}}
         gridOnly={false}
         onExitGridOnly={() => {}}
+        onSeeExample={onSeeExample}
       />
     </ConfirmProvider>
   )
@@ -43,9 +44,19 @@ const markDoneMutate = vi.fn()
 const logWorkMutate = vi.fn()
 let tasksFixture: Task[] = []
 let doneTodayFixture: Record<string, boolean> = {}
+// The rest of the tasks query's answer — empty (a settled, successful load) unless a test says
+// otherwise. `data` here replaces tasksFixture, so `data: undefined` means "no answer yet".
+let tasksQueryFixture: {
+  data?: Task[]
+  isLoading?: boolean
+  isError?: boolean
+  isFetching?: boolean
+  isPaused?: boolean
+} = {}
+const refetchTasks = vi.fn()
 
 vi.mock('../tasks/use-tasks', () => ({
-  useTasks: () => ({ data: tasksFixture }),
+  useTasks: () => ({ data: tasksFixture, refetch: refetchTasks, ...tasksQueryFixture }),
   // Due writes go through the shared setDue hook's mutateAsync; forwarding it to the same spy
   // keeps every write-path assertion on the one updateMutate ledger.
   useUpdateTask: () => ({
@@ -122,6 +133,7 @@ beforeEach(() => {
   // vi.clearAllMocks() in afterEach wipes implementations too — re-arm the capability default.
   mockIsCoarse.mockReturnValue(false)
   tasksFixture = []
+  tasksQueryFixture = {}
   doneTodayFixture = {}
 })
 
@@ -1265,5 +1277,119 @@ describe('GridView iPad hybrid (coarse pointer, desktop layout)', () => {
     tasksFixture = [makeTask({ id: 'p6', text: 'Halo card' })]
     render(<GridHarness />)
     expect(cardFor('Halo card').querySelector('[data-card-actions]')).not.toBeNull()
+  })
+})
+
+describe('GridView empty canvas: loading, failed, or really empty', () => {
+  const emptySentence = 'No tasks placed — add one above and drag it here.'
+  const expectNoEmptyState = () => {
+    expect(screen.queryByText(emptySentence)).toBeNull()
+    expect(screen.queryByRole('button', { name: /See an example board/ })).toBeNull()
+  }
+  const renderBoard = () => render(<GridHarness onSeeExample={() => {}} />)
+  const offlineNote = 'We’ll try again when you’re back online.'
+
+  it('says a failed load failed, and Try again asks for the tasks again', () => {
+    tasksQueryFixture = { data: undefined, isError: true }
+    renderBoard()
+
+    // The app's error red: the accent terracotta is too pale for text on the light board.
+    expect(screen.getByText('Could not load tasks.')).toHaveClass('text-danger')
+    expect(screen.queryByText(offlineNote)).toBeNull()
+    expectNoEmptyState()
+    expect(refetchTasks).not.toHaveBeenCalled()
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    // The message box is pointer-events-none and jsdom loads no CSS, so a click here would arrive
+    // without this class while a real one would not.
+    expect(retry).toHaveClass('pointer-events-auto')
+    fireEvent.click(retry)
+    expect(refetchTasks).toHaveBeenCalledTimes(1)
+  })
+
+  // Offline, a retry is not sent: the query waits (isPaused) for the connection.
+  it('answers a retry made offline by saying it will try again once online', () => {
+    tasksQueryFixture = { data: undefined, isError: true }
+    const { rerender } = renderBoard()
+
+    tasksQueryFixture = { data: undefined, isPaused: true }
+    rerender(<GridHarness onSeeExample={() => {}} />)
+
+    expect(screen.getByText('Could not load tasks.')).toBeInTheDocument()
+    // Under the button: above it, the board's middle line would run through the sentence.
+    expect(
+      screen
+        .getByRole('button', { name: 'Try again' })
+        .compareDocumentPosition(screen.getByText(offlineNote)),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expectNoEmptyState()
+  })
+
+  it('says the same when the reload of an empty list is waiting for a connection', () => {
+    tasksQueryFixture = { isError: true, isPaused: true }
+    renderBoard()
+
+    expect(screen.getByText(offlineNote)).toBeInTheDocument()
+    expectNoEmptyState()
+  })
+
+  it('says Loading… while the tasks are still loading', () => {
+    tasksQueryFixture = { data: undefined, isLoading: true, isFetching: true }
+    renderBoard()
+
+    // Filled, so the board's two middle lines don't run through the word.
+    expect(screen.getByText('Loading…')).toHaveClass('bg-card')
+    expectNoEmptyState()
+    expect(screen.queryByText('Could not load tasks.')).toBeNull()
+  })
+
+  it('shows the empty sentence and example board only once an empty list has arrived', () => {
+    tasksQueryFixture = { data: undefined, isLoading: true, isFetching: true }
+    const { rerender } = renderBoard()
+    expectNoEmptyState()
+
+    tasksQueryFixture = {}
+    rerender(<GridHarness onSeeExample={() => {}} />)
+
+    expect(screen.getByText(emptySentence)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /See an example board/ })).toHaveClass(
+      'pointer-events-auto',
+    )
+    expect(screen.queryByText('Loading…')).toBeNull()
+    expect(screen.queryByText('Could not load tasks.')).toBeNull()
+  })
+
+  // No answer and no request in flight.
+  it('counts no answer and nothing in flight as a failed load', () => {
+    tasksQueryFixture = { data: undefined, isLoading: false }
+    renderBoard()
+
+    expect(screen.getByText('Could not load tasks.')).toBeInTheDocument()
+    expectNoEmptyState()
+  })
+
+  it('does not call a board empty after a failed reload of an empty list', () => {
+    tasksQueryFixture = { isError: true }
+    renderBoard()
+
+    expect(screen.getByText('Could not load tasks.')).toBeInTheDocument()
+    expectNoEmptyState()
+  })
+
+  it('says Loading… while that reload is being tried again', () => {
+    tasksQueryFixture = { isError: true, isFetching: true }
+    renderBoard()
+
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+    expectNoEmptyState()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('keeps the cards it already has when a reload fails', () => {
+    tasksFixture = [makeTask({ id: 'kept', text: 'Still here' })]
+    tasksQueryFixture = { isError: true }
+    renderBoard()
+
+    expect(screen.getByText('Still here')).toBeInTheDocument()
+    expect(screen.queryByText('Could not load tasks.')).toBeNull()
   })
 })

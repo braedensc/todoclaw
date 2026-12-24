@@ -65,6 +65,9 @@ export function GridSurface({
 }: GridSurfaceProps) {
   const {
     timeZone,
+    tasksState,
+    retryTasks,
+    retryWaits,
     placedTasks,
     clusters,
     draggedTask,
@@ -313,15 +316,37 @@ export function GridSurface({
         <GridCanvas surfaceRef={gridRef} onBackgroundPointerDown={handleGridPointerDown}>
           {placedTasks.length === 0 && (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted">
-              <p>No tasks placed — add one above and drag it here.</p>
-              {onSeeExample && (
-                <button
-                  type="button"
-                  onClick={onSeeExample}
-                  className="pointer-events-auto rounded-full border border-border-strong bg-panel px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm transition-colors hover:border-ink"
-                >
-                  <span aria-hidden>👀</span> See an example board
-                </button>
+              {/* Filled: a lone line sits dead centre, where the board's two middle lines cross. */}
+              {tasksState === 'loading' && (
+                <p className="rounded-full bg-card px-3 py-1">Loading…</p>
+              )}
+              {tasksState === 'failed' && (
+                <>
+                  <p className="text-danger">Could not load tasks.</p>
+                  <button
+                    type="button"
+                    onClick={() => void retryTasks()}
+                    className="pointer-events-auto rounded-full border border-border-strong bg-panel px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm transition-colors hover:border-ink"
+                  >
+                    Try again
+                  </button>
+                  {/* Under the button, which then covers the middle line instead of this text. */}
+                  {retryWaits && <p>We’ll try again when you’re back online.</p>}
+                </>
+              )}
+              {tasksState === 'ready' && (
+                <>
+                  <p>No tasks placed — add one above and drag it here.</p>
+                  {onSeeExample && (
+                    <button
+                      type="button"
+                      onClick={onSeeExample}
+                      className="pointer-events-auto rounded-full border border-border-strong bg-panel px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm transition-colors hover:border-ink"
+                    >
+                      <span aria-hidden>👀</span> See an example board
+                    </button>
+                  )}
+                </>
               )}
             </div>
           )}
