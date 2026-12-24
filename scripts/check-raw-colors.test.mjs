@@ -20,7 +20,8 @@ const RAW_COLOR = new RegExp(
   [
     '#[0-9a-fA-F]{3,8}\\b',
     // rgb(var(--c-…)) / rgb(var(--c-…) / α) is the themed form (TOD-138), not a raw color.
-    '\\brgba?\\((?!var\\(--c-)',
+    // Not `\\b`: that counts `_` as part of the word, and Tailwind writes spaces as `_`.
+    '(?<![a-zA-Z0-9])rgba?\\((?!var\\(--c-)',
     `(?<![\\w-])(?:${PREFIX})-(?:(?:white|black|(?:${PALETTE})-\\d{2,3})(?![\\w-])|\\[#)`,
   ].join('|'),
   'g',
@@ -73,6 +74,9 @@ describe('raw-color matcher', () => {
       'bg-red-600',
       'border-[#',
     ])
+    // Tailwind spells a space as `_` inside an arbitrary value, and `\b` sees no break there.
+    expect(rawColors('className="shadow-[0_1px_2px_rgb(0,0,0)]"')).toEqual(['rgb('])
+    expect(rawColors('className="shadow-[0_1px_2px_rgba(0,0,0,0.2)]"')).toEqual(['rgba('])
   })
 
   it('ignores comments, tokens and non-color hashes', () => {
@@ -84,6 +88,7 @@ describe('raw-color matcher', () => {
     expect(rawColors("color: 'rgb(var(--c-accent))', ring: 'rgb(var(--c-stale) / 0.6)'")).toEqual(
       [],
     )
+    expect(rawColors('className="shadow-[0_1px_2px_rgb(var(--c-scrim)/0.2)]"')).toEqual([])
   })
 })
 
