@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
+import type { AuthError } from '@supabase/supabase-js'
 import { supabase } from '../../lib/supabase'
 
 // Sign-in only. TodoClaw is an invite-only app (Stage 4, ADR-0014): public sign-up stays
@@ -13,9 +14,13 @@ import { supabase } from '../../lib/supabase'
 // mails a reset link, which lands back on UpdatePasswordForm via lib/recovery-landing.
 
 // Deliberately the same answer whether or not the address has an account — a reset form that
-// says "no such user" is an account-existence oracle for anyone who wants to enumerate.
+// says "no such user" is an account-existence oracle for anyone who wants to enumerate. A failed
+// send shows it too, because a mail is only tried for a real account. Hence "should", and a way on
+// for whoever gets no mail: trying again does not help when the mailer refuses the address, but the
+// owner can set a new password. Two lines at most: a third pushes "Forgot password?" off the
+// smallest phones, where this page does not scroll.
 const RESET_SENT =
-  'If an account exists for that address, a reset link is on its way. Check your email.'
+  'If that address has an account, a reset link should arrive soon. No email? Ask the owner.'
 const RESET_UNREACHABLE =
   'We couldn’t reach the server to send that link. Check your connection and try again.'
 // GoTrue delivers the mail *before* it answers, so a slow sender makes this request slow. Rather
@@ -24,6 +29,26 @@ const RESET_UNREACHABLE =
 const RESET_SLOW =
   'That’s taking longer than usual. The link may still arrive — give it a minute before retrying.'
 const RESET_TIMEOUT_MS = 15_000
+const RESET_UNAVAILABLE =
+  'We couldn’t send a reset link. The app isn’t available right now — please try again later.'
+const UNREACHABLE = 'We couldn’t reach the server. Check your connection and try again.'
+const UNAVAILABLE = 'The app isn’t available right now. Please try again later.'
+// Refusals the server raises before it looks the address up, so any address can get them.
+const RESET_SHOWABLE_CODES = ['over_request_rate_limit', 'validation_failed']
+
+/**
+ * Which kind of outage an auth error is, or null when the server gave an ordinary refusal.
+ *
+ * supabase-js hands these back as `{ error }`, with a `message` that is not fit to show:
+ * status 0 means the request got no response ("Failed to fetch"), and `AuthUnknownError`
+ * means an error response whose body was not JSON, so it carries no status at all.
+ */
+function outage(error: AuthError): 'unreachable' | 'unavailable' | null {
+  const { status, name } = error
+  if (status === 0) return 'unreachable'
+  if (name === 'AuthUnknownError' || status === 402 || (status ?? 0) >= 500) return 'unavailable'
+  return null
+}
 
 /**
  * Reject if `promise` has not settled within `ms`.
@@ -58,9 +83,10 @@ export function AuthForm() {
   // reset was in flight, which reads as "sign-in broke" rather than "your link is sending".
   const [resetBusy, setResetBusy] = useState(false)
 
-  // Every await here is wrapped: supabase-js returns { error } for auth failures but THROWS on a
-  // network fault, and an unhandled rejection skips the `setBusy(false)` that follows it — which
-  // is a spinner that never stops and no message at all. `finally` is the only safe home for it.
+  // Every await here is wrapped: supabase-js returns { error } for auth failures, network faults
+  // included (see `outage`), but can still throw, and an unhandled rejection skips the
+  // `setBusy(false)` that follows it — which is a spinner that never stops and no message at all.
+  // `finally` is the only safe home for it.
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setBusy(true)
@@ -69,9 +95,14 @@ export function AuthForm() {
 
     try {
       const { error } = await supabase.auth.signInWithPassword({ email, password })
-      if (error) setError(error.message)
+      if (error) {
+        const kind = outage(error)
+        if (kind === 'unreachable') setError(UNREACHABLE)
+        else if (kind === 'unavailable') setError(UNAVAILABLE)
+        else setError(error.message)
+      }
     } catch {
-      setError(RESET_UNREACHABLE)
+      setError(UNREACHABLE)
     } finally {
       setBusy(false)
     }
@@ -93,9 +124,16 @@ export function AuthForm() {
         supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin }),
         RESET_TIMEOUT_MS,
       )
-      // GoTrue answers 200 for an unknown address precisely so this cannot enumerate, so an error
-      // here is something else worth showing (rate limit, bad address) — never "no such user".
-      if (resetErr) setError(resetErr.message)
+      // GoTrue answers 200 for an unknown address precisely so this cannot enumerate. So anything
+      // only a real account can run into has to read like that 200: the resend limit, an address
+      // the mailer refuses, and 500 or 504, which is how a failed or hung mail step comes back.
+      // Only what every address gets alike is shown, and an unrecognised refusal is not.
+      const kind = resetErr && outage(resetErr)
+      if (kind === 'unreachable') setError(RESET_UNREACHABLE)
+      else if (kind === 'unavailable' && resetErr?.status !== 500 && resetErr?.status !== 504)
+        setError(RESET_UNAVAILABLE)
+      else if (resetErr && RESET_SHOWABLE_CODES.includes(resetErr.code ?? ''))
+        setError(resetErr.message)
       else setNotice(RESET_SENT)
     } catch (err) {
       setNotice(null)
