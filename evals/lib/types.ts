@@ -84,9 +84,7 @@ export interface SeedIds {
 // ---------- chat traces ----------
 
 export type Turn =
-  | { say: string; seed?: string }
-  | { confirm: true }
-  | { deny: true; note?: string }
+  { say: string; seed?: string } | { confirm: true } | { deny: true; note?: string }
 
 export interface ToolUseRec {
   id: string

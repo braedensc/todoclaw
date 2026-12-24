@@ -154,15 +154,13 @@ export function buildDemoTasks(timeZone: string): Task[] {
 // component renders NOTHING when no habit is active — an empty fixture would leave the tour's
 // habits panel spotlighting a zero-height sliver, silently.
 export function buildDemoHabits(): Habit[] {
-  return DEMO_MORNING_INPUTS.habits.map(
-    (habit, i): Habit => ({
-      ...habit, // id / text / active — the transcript is the single source for the names
-      user_id: 'demo',
-      subtasks: [],
-      created_at: isoDaysAgo(60 - i), // habits display oldest-first; keep the order stable
-      deleted_at: null,
-    }),
-  )
+  return DEMO_MORNING_INPUTS.habits.map((habit, i): Habit => ({
+    ...habit, // id / text / active — the transcript is the single source for the names
+    user_id: 'demo',
+    subtasks: [],
+    created_at: isoDaysAgo(60 - i), // habits display oldest-first; keep the order stable
+    deleted_at: null,
+  }))
 }
 
 /**

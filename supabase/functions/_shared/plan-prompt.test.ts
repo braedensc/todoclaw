@@ -193,8 +193,7 @@ Deno.test('emit_plan exposes an optional, ref-linked nudge (nullable, required k
   const nudge = props.nudge as { anyOf: Array<Record<string, unknown>> }
   assert(Array.isArray(nudge.anyOf))
   const obj = nudge.anyOf.find((s) => s.type === 'object') as
-    | { required?: readonly string[] }
-    | undefined
+    { required?: readonly string[] } | undefined
   // A nudge carries the same `ref` linking contract as a rock, but no `when` (it is never scheduled).
   assert(obj?.required?.includes('ref'))
   assert(!obj?.required?.includes('when'))

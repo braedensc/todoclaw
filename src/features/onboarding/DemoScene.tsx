@@ -115,9 +115,12 @@ const MORNING_ITEMS: ChatItem[] = [
 // The un-prompted ask — chat as the app's control surface, not just the reply to a check-in.
 const ASK_ITEMS: ChatItem[] = [
   { id: 'demo-a1', role: 'user', text: DEMO_ASK },
-  ...DEMO_ASK_TOOL_NOTES.map(
-    (text, i): ChatItem => ({ id: `demo-a-tool-${i}`, role: 'tool', text, ok: true }),
-  ),
+  ...DEMO_ASK_TOOL_NOTES.map((text, i): ChatItem => ({
+    id: `demo-a-tool-${i}`,
+    role: 'tool',
+    text,
+    ok: true,
+  })),
   { id: 'demo-a2', role: 'assistant', text: DEMO_ASK_REPLY },
 ]
 
@@ -135,9 +138,12 @@ function buildEveningItems(): ChatItem[] {
       text: `${localize(DEMO_RECAP.title)}\n\n${localize(DEMO_RECAP.body)}`,
     },
     { id: 'demo-e2', role: 'user', text: DEMO_EVENING_REPLY },
-    ...DEMO_EVENING_TOOL_NOTES.map(
-      (text, i): ChatItem => ({ id: `demo-e-tool-${i}`, role: 'tool', text, ok: true }),
-    ),
+    ...DEMO_EVENING_TOOL_NOTES.map((text, i): ChatItem => ({
+      id: `demo-e-tool-${i}`,
+      role: 'tool',
+      text,
+      ok: true,
+    })),
     { id: 'demo-e3', role: 'assistant', text: localize(DEMO_EVENING_CLOSE) },
   ]
 }

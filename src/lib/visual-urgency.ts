@@ -68,11 +68,7 @@ export const STALE_HUE = 'rgb(var(--c-stale))'
  */
 export const PAUSED_HUE = 'rgb(var(--c-paused))'
 export type LaneHue =
-  | typeof URGENT_HUE
-  | typeof GOLD_HUE
-  | typeof OLIVE_HUE
-  | typeof STALE_HUE
-  | typeof PAUSED_HUE
+  typeof URGENT_HUE | typeof GOLD_HUE | typeof OLIVE_HUE | typeof STALE_HUE | typeof PAUSED_HUE
 
 /** A lane hue at alpha `a`: `rgb(var(--c-accent))` → `rgb(var(--c-accent) / 0.6)`. */
 export function withAlpha(hue: LaneHue, a: number): string {
