@@ -99,9 +99,12 @@ even though every worktree shares the *same* local Supabase stack — one
 new worktree needs:
 
 ```bash
-npm install
+npm ci                                 # exactly what package-lock.json pins
 scripts/dev-worktree-login.sh <slug>   # e.g. the worktree/branch name
 ```
+
+(`npm ci`, not `npm install`: a Claude session may install only what the lockfile
+pins. See the install guard under "What's automatic" below.)
 
 The script writes that worktree's `.env.local` from the running local stack and
 creates a dedicated `<slug>@todoclaw.local` login — so parallel sessions each get
@@ -109,7 +112,7 @@ their own account instead of sharing (and clobbering) one. Requires `supabase
 start` already running; see [SETUP.md](SETUP.md#local-supabase). (The pre-commit
 secret scan is the exception to the per-folder rule — it falls back to the main
 checkout's `secretlint` via the shared git dir, so commits from a worktree are
-still scanned even before you `npm install` there.)
+still scanned even before you `npm ci` there.)
 
 ---
 
@@ -360,6 +363,23 @@ mirroring the security model in `CLAUDE.md`:
      writes the dispatcher **pin**. Binding a session is a human's action: a
      session that can place its own pin can retarget itself at another ticket or
      widen its own scope fence. Reading the script and `--selftest` stay allowed.
+   - **Install guard (since 2026-12-24)** — a session installs only what a
+     lockfile already pins. `npm ci` stays allowed (and each tool's frozen form:
+     `pnpm install --frozen-lockfile`, `yarn install --immutable`, `uv sync
+     --locked`, `pip install --require-hashes -r <file>`), and so does `npx
+     <tool>` for a tool the project already has. Blocked: adding, updating or
+     re-resolving (`npm install [pkg]`, bare `npm install`, `npm update`, `npm
+     audit fix`, `pip install`, `uv add`, `brew install`) and fetch-and-run (`npx
+     <not installed>`, `pnpm dlx`, `uvx`, `pipx run`). An install runs other
+     people's code as Braeden's account, so which code arrives is his decision,
+     like a merge: the block says to print the command for him. A grep, an echo
+     or a commit message that only names an install passes. Ported from the kit
+     (its PR #679); here it reads the **Bash tool only**, since this hook has no
+     rule that reads a command another tool carries. Advisory: a tool named by a
+     variable, an install inside a script, a tool the hook's table does not list,
+     and a lockfile entry written by hand get through. What holds is review of
+     the lockfile diff, CI's own clean install, `ignore-scripts` and, for a
+     dispatched session, the sandbox's network allowlist (ADR 2026-12-24).
    - **Pipeline guards (since 2026-08-25)** — six guards from
      `docs/PIPELINE-CONTRACT.md`, active **only** because this repo has a
      `delivery.json`: `pin-binding`, `ticket-branch`, `scope-fence`,

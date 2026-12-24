@@ -59,16 +59,18 @@ HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
 # a session cannot write it, so a candidate version has to be validated from outside
 # the repo before a human copies it in. Unset (the normal case, and CI) = this repo's
 # live hook.
-HOOK = os.environ.get("TODOCLAW_HOOK_UNDER_TEST") or os.path.join(
-    HOOKS_DIR, "pre-tool-use.py"
-)
+# HOOK_UNDER_TEST is the kit battery's name for the same override. Both are read, this
+# repo's first, so the kit's tools run this battery unchanged (a mutant sweep hands each
+# mutant to the battery under that name).
+HOOK = (os.environ.get("TODOCLAW_HOOK_UNDER_TEST") or os.environ.get("HOOK_UNDER_TEST")
+        or os.path.join(HOOKS_DIR, "pre-tool-use.py"))
 # The Stop hook is self-protected for the same reason and gets the same escape
 # hatch. TOD-118 is why it exists: that fix had to be proven — green against a
 # candidate carrying it and RED against the hook that lacked it — before a human
 # could copy the candidate into place.
-STOP_HOOK = os.environ.get("TODOCLAW_STOP_HOOK_UNDER_TEST") or os.path.join(
-    HOOKS_DIR, "stop-pr-check.py"
-)
+STOP_HOOK = (os.environ.get("TODOCLAW_STOP_HOOK_UNDER_TEST")
+             or os.environ.get("STOP_HOOK_UNDER_TEST")
+             or os.path.join(HOOKS_DIR, "stop-pr-check.py"))
 
 BLOCK, ALLOW = True, False
 
@@ -111,6 +113,13 @@ def edit(p, new=""):
 
 def notebook(p):
     return {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": p}}
+
+
+def at(payload, cwd):
+    """Set the payload's `cwd`: the folder the session's shell is in, which Claude Code
+    sends with every call and a persisted `cd` moves. Not the hook PROCESS's cwd (a
+    case's sixth element). The install guard judges `npx <tool>` there."""
+    return {**payload, "cwd": cwd}
 
 
 def _session_cwd_for(hook_path):
@@ -1319,6 +1328,44 @@ def main():
         tree_root, fakegit_root, mergedgd_root,
     ]
 
+    # ── install-guard fixtures ────────────────────────────────────────────────
+    # A project that already has one tool (node_modules/.bin/vitest), one package with
+    # no command link (node_modules/@scope/kit), two folders inside installed packages
+    # that hold a package.json of their own (node_modules/vitest/dist and
+    # node_modules/@scope/kit/dist), a name and a command of its own (package.json "name"
+    # and "bin") and a folder below its root with no manifest (packages/web). `in_app`
+    # runs a command there. The same shape as the kit battery's, so the kit's sweep tool
+    # builds the same folder.
+    tools_root = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-tools-"))
+    os.makedirs(os.path.join(tools_root, "node_modules", ".bin"))
+    open(os.path.join(tools_root, "node_modules", ".bin", "vitest"), "w").close()
+    for _pkg in (("@scope", "kit"), ("vitest", "dist"), ("@scope", "kit", "dist")):
+        os.makedirs(os.path.join(tools_root, "node_modules", *_pkg))
+        with open(os.path.join(tools_root, "node_modules", *_pkg, "package.json"), "w") as _fh:
+            _fh.write("{}")
+    with open(os.path.join(tools_root, "package.json"), "w") as _fh:
+        json.dump({"name": "battery-app", "bin": {"battery-cli": "cli.js"}}, _fh)
+    os.makedirs(os.path.join(tools_root, "packages", "web"))
+    # …and two folders INSIDE it that are npm prefixes of their own, which is what a
+    # worktree nested in the main checkout is: `nested` has a package.json and nothing
+    # installed, `vendor` has an empty node_modules and no package.json.
+    os.makedirs(os.path.join(tools_root, "nested", "src"))
+    with open(os.path.join(tools_root, "nested", "package.json"), "w") as _fh:
+        json.dump({"name": "nested-app"}, _fh)
+    os.makedirs(os.path.join(tools_root, "vendor", "node_modules"))
+    # …and a folder that has no tool at all.
+    bare_root = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-bare-"))
+    _PL_TMP.extend([tools_root, bare_root])
+    # …and the hook run with the account database answering a home of the battery's own,
+    # for the `cd ~` cases (see make_account_launcher): the project that has vitest, the
+    # folder that has nothing, and no entry at all.
+    tools_home = make_account_launcher(feat_hook, tools_root, "tools-home")
+    bare_home = make_account_launcher(feat_hook, bare_root, "bare-home")
+    no_home = make_account_launcher(feat_hook, None, "no-home")
+
+    def in_app(c):
+        return at(bash(c), tools_root)
+
     # (name, payload, expect_block, hook_path[, env[, cwd]])
     cases = [
         # ══ GUARD 1: branch guard — no edits/commits on a protected branch ═══
@@ -2489,6 +2536,540 @@ def main():
          mcp("save_comment", issueId="TOD-456", body="telemetry"), BLOCK, pl_hook),
         ("telemetry: an EXPIRED ticket-mode pin blocks the write (report, then stop)",
          mcp("save_comment", issueId="TOD-123", body="telemetry"), BLOCK, pl_exp),
+
+        # ── install guard: a session installs only what a lockfile already pins ──
+        # An install runs other people's code as this account, so choosing which code
+        # arrives is the owner's step. Blocked: adding, updating, re-resolving and
+        # fetch-and-run. Allowed: each tool's lockfile-faithful install, and a tool the
+        # project already has.
+        *[("install guard: `%s` blocked" % c, bash(c), BLOCK, HOOK) for c in (
+            "npm install left-pad",
+            "npm i -D vitest",
+            "npm install",                                   # bare: can re-resolve the lockfile
+            "npm install --package-lock-only",
+            "npm --prefix ./app add zod",                    # a value flag before the subcommand
+            "npm update",
+            "npm audit fix",
+            "npm dedupe",
+            "npm init vite@latest app",
+            "sudo npm install -g typescript",                # through a wrapper
+            "cd app && npm install left-pad",
+            "sh -c 'npm install left-pad'",                  # nested shell
+            "echo left-pad | xargs npm install",
+            "/opt/homebrew/bin/npm install left-pad",        # named by its path
+            "npm $SUB left-pad",                             # a subcommand the hook cannot read
+            "corepack pnpm add zod",
+            "pnpm add zod",
+            "pnpm install",
+            "pnpm --filter web add zod",
+            "pnpm dlx cowsay",
+            "pnpx cowsay",
+            "yarn add zod",
+            "yarn",                                          # bare yarn IS an install
+            "yarn install",
+            "yarn global add typescript",
+            "bun add zod",
+            "bun install",
+            "pip install requests",
+            "pip3 install -r requirements.txt",              # pinned by name is not pinned by hash
+            "pip3.12 install requests",
+            "python3 -m pip install requests",
+            "uv add httpx",
+            "uv pip install httpx",
+            "uv sync",
+            "uv lock",
+            "uv run --with rich python x.py",
+            "uv tool install ruff",
+            "uvx ruff check",
+            "pipx install black",
+            "pipx run cowsay",
+            "poetry add httpx",
+            "conda install numpy",
+            "mamba env create -f environment.yml",
+            "brew install jq",
+            "brew upgrade",
+            "brew tap some/tap",
+            "brew bundle",
+            "gem install rails",
+            "bundle add rails",
+            "cargo install ripgrep",
+            "cargo add serde",
+            "go install golang.org/x/tools/gopls@latest",
+            "go get example.com/pkg",
+            "deno add jsr:@std/path",
+            "deno install",
+            "npx vitest run",                                # no directory known: cannot tell
+            # A help flag AFTER the word a fetch-and-run command names is that tool's own
+            # flag: the package is still fetched and run.
+            "uvx ruff --help",
+            "pipx run cowsay --help",
+            "pnpm dlx cowsay -h",
+            "uv run --with rich python x.py --help",
+        )],
+        *[("install guard: `%s` allowed" % c, bash(c), ALLOW, HOOK) for c in (
+            "npm ci",
+            "npm ci --ignore-scripts",
+            "npm clean-install",
+            "npm run build",
+            "npm test",
+            "npm run update",                                # a script NAMED update
+            "npm --silent run update",
+            "npm audit --package-lock-only",
+            "npm audit signatures",
+            "npm ls --depth=0",
+            "npm view left-pad version",
+            "npm outdated",
+            "npm rebuild esbuild",
+            "npm init -y",
+            "npm uninstall left-pad",
+            "npm config get ignore-scripts",
+            "npm --version",
+            "npm install --help",
+            # A help flag among the tool's OWN options prints help and runs nothing.
+            "npm --help install",
+            "npm audit fix --help",
+            "pip install -h",
+            "yarn --help",
+            "uvx --help",
+            "pnpm dlx --help",
+            "brew install --help",
+            "brew bundle --help",
+            "npx --help",
+            "pnpm install --frozen-lockfile",
+            "pnpm run build",
+            "pnpm exec vitest run",
+            "yarn install --immutable",
+            "yarn --frozen-lockfile",
+            "yarn test",
+            "yarn --version",
+            "bun install --frozen-lockfile",
+            "bun run dev",
+            "pip install --require-hashes -r requirements.txt",
+            "pip list",
+            "pip freeze",
+            "python3 -m pip list",
+            "python3 -m venv .venv",
+            "python3 scripts/install.py",                    # a script named install
+            "uv sync --locked",
+            "uv lock --check",
+            "uv run pytest",
+            "uv run pytest --with coverage",                 # the flag is pytest's, after the word
+            "uv pip list",
+            "poetry install",
+            "pipx list",
+            "conda list",
+            "brew list",
+            "brew outdated",
+            "brew info jq",
+            "brew bundle check",
+            "brew --version",
+            "gem list",
+            "bundle install",
+            "bundle exec rake",
+            "cargo build --locked",
+            "cargo test",
+            "go build ./...",
+            "go install ./cmd/tool",                         # local code, nothing fetched
+            "go mod download",
+            "deno install --frozen",
+            "deno task dev",
+            "npx --version",
+            "npx --no cowsay",                               # never downloads
+            # commands that only NAME an install: one word of another command
+            'grep -rn "npm install" README.md',
+            'echo "run: pip install requests"',
+            "git log --grep='brew install'",
+            "command -v yarn",
+            "which npx",
+            "man npm-install",
+            "docker run node:22 npm install left-pad",       # inside a container
+            "ssh build-host 'npm install left-pad'",         # on another machine
+            "$PM install left-pad",                          # a tool named by a variable: not judged
+        )],
+        *[("install guard, in a project that has vitest: `%s` blocked" % c, in_app(c), BLOCK, HOOK)
+          for c in (
+            "npx cowsay hi",
+            "npx --yes create-thing",
+            "npx vitest@4 run",                              # a version asks the registry
+            "npx -p typescript tsc",
+            'npx "$TOOL"',
+            "npm exec -- cowsay",
+            "bunx cowsay",
+            'cd "$DIR" && npx vitest run',                   # a directory the hook cannot read
+            "npx cowsay --help",                             # the flag is cowsay's: still fetched
+            "npx cowsay -h",
+            "npm exec -- cowsay --help",
+            "bunx cowsay -h",
+            "npx vitest/dist",                               # owner/repo: a GitHub repository to npm
+        )],
+        *[("install guard, in a project that has vitest: `%s` allowed" % c, in_app(c), ALLOW, HOOK)
+          for c in (
+            "npx vitest run",
+            "npx -p vitest vitest run",
+            "npm exec -- vitest run",
+            "npx @scope/kit",                                # installed, with no command link
+            "npx battery-cli doctor",                        # the project's own command
+            "npx ./tools/run.js",                            # a local file
+            "cd packages/web && npx vitest run",             # found above the directory
+            "bunx vitest run",
+            "npx vitest --help",                             # installed: the flag is vitest's
+        )],
+        # Every other row of the hook's table: each spelling, subcommand, alias and flag it
+        # lists, one command each, so no row can be dropped without a case failing.
+        *[("install guard, every table row: `%s` blocked" % c, bash(c), BLOCK, HOOK) for c in (
+            "npm in left-pad", "npm ins left-pad", "npm inst left-pad", "npm insta left-pad",
+            "npm instal left-pad", "npm isnt left-pad", "npm isnta left-pad",
+            "npm isntal left-pad", "npm isntall left-pad",
+            "npm up", "npm upgrade", "npm udpate", "npm install-test", "npm it", "npm ddp",
+            "npm x cowsay", "npm create vite@latest app", "npm innit vite@latest app",
+            "pnpm i", "pnpm update", "pnpm up", "pnpm upgrade", "pnpm create vite",
+            "yarn up zod", "yarn upgrade", "yarn upgrade-interactive", "yarn dlx cowsay",
+            "yarn create vite", "yarn global upgrade", "yarnpkg add zod",
+            "bun a zod", "bun i", "bun update", "bun x cowsay", "bun create vite", "bun c vite",
+            "pip wheel requests",
+            "uv run --with-editable . pytest", "uv run --with-requirements r.txt pytest",
+            "uv pip sync requirements.txt", "uv tool run ruff", "uv tool upgrade ruff",
+            "pipx inject black click", "pipx upgrade black", "pipx upgrade-all",
+            "pipx reinstall black", "pipx reinstall-all",
+            "poetry update", "poetry lock", "poetry self add poetry-plugin-export",
+            "poetry self update",
+            "conda create -n env python", "conda update numpy", "conda upgrade numpy",
+            "conda env update -f environment.yml", "micromamba install numpy",
+            "brew reinstall jq", "brew bundle install",
+            "gem update", "bundle update", "bundler add rails", "cargo update", "deno i",
+        )],
+        *[("install guard, every table row: `%s` allowed" % c, bash(c), ALLOW, HOOK) for c in (
+            "yarn --immutable", "yarn -v", "yarn install --frozen-lockfile",
+            "uv sync --frozen", "uv lock --locked",
+            # each alias and each pip spelling reaches its tool's rules without an error
+            "yarnpkg --version", "mamba list", "micromamba list", "bundler exec rake",
+            "pip3 list", "pip3.12 --version",
+        )],
+        # How the hook READS a command, one case for each rule of the reading.
+        *[("install guard, reading the command: `%s` blocked" % c, bash(c), BLOCK, HOOK) for c in (
+            # python's own options before -m: joined (-mpip, -Im), with a value (-W x, -Wx, -X x)
+            "python3 -mpip install requests",
+            "python3 -Im pip install requests",
+            "python3 -u -m pip install requests",
+            "python3 -W ignore -m pip install requests",
+            "python3 -Wmodule -m pip install requests",
+            "python3 -X dev -m pip install requests",
+            "python3 -m uv add httpx",
+            "python3 -m pipx install black",
+            "python3 -m poetry add httpx",
+            "corepack npm install left-pad",
+            "corepack npx cowsay",
+            "corepack pnpx cowsay",
+            "corepack yarn add zod",
+            "corepack yarnpkg add zod",
+            "uv run --with=rich python x.py",                # a flag given as flag=value
+            "npm create vite@latest",                        # one word after it is enough
+            "command npm install left-pad",                  # `command` alone runs the tool
+            "env -v npm install left-pad",                   # a -v that is not `command`'s
+            '"$NVM_BIN/npm" install left-pad',               # a variable in the path, the tool still named
+        )],
+        *[("install guard, reading the command: `%s` allowed" % c, bash(c), ALLOW, HOOK) for c in (
+            "python3 -V",
+            "python3 -m",                                    # a module option with no module
+            "NODE_ENV=test",                                 # an assignment runs nothing
+            "command -V yarn",                               # looks the tool up, runs nothing
+            "go install -ldflags=-X=main.owner=a@b ./cmd/tool",  # the @ is inside an option
+        )],
+        *[("install guard, reading the command, in a project that has vitest: `%s` blocked" % c,
+           in_app(c), BLOCK, HOOK) for c in (
+            # npx options that take a value: the word after them is not the tool
+            "npx --prefix ./x cowsay",
+            "npx --prefix=./x cowsay",
+            "npx --cache ./c cowsay",
+            "npx --userconfig ./rc cowsay",
+            # every package -p names must be installed, in each spelling
+            "npx -p vitest -p cowsay run",
+            "npx --package vitest --package cowsay run",
+            "npx --package=vitest --package=cowsay run",
+            "npx --package=cowsay vitest",
+            'npx ""',                                        # names nothing
+            "npx @scope/kit/dist",                           # not a scoped package's name
+            # the directory follows cd and pushd, past their options and a wrapper
+            "pushd /nonexistent-dir && npx vitest run",
+            "cd -P /nonexistent-dir && npx vitest run",
+            "builtin cd /nonexistent-dir && npx vitest run",
+            "cd && npx vitest run",                          # home: a directory the hook does not know
+        )],
+        *[("install guard, reading the command, in a project that has vitest: `%s` allowed" % c,
+           in_app(c), ALLOW, HOOK) for c in (
+            "npx -c 'vitest run'",
+            "npx --call 'vitest run'",
+            "npx -w packages/web vitest run",
+            "npx --workspace packages/web vitest run",
+            "npx --registry https://r.example vitest run",
+            "npx --no-install cowsay",                       # never downloads
+            "npx -p vitest cowsay hi",                       # only the -p package is fetched
+            "npx -p vitest",
+            "npx --package=vitest vitest run",
+            "npx /opt/tools/run.js",                         # a path is a local file
+            "npx ~/tools/run.js",
+            "npx battery-app",                               # the project's own name
+        )],
+        # ── install guard: what this repo's port adds to the kit's cases ─────────
+        # A folder with a package.json or a node_modules of its own is npm's local prefix.
+        # npm looks for a PACKAGE, and for the project's own name and command, there and
+        # no higher; a worktree nested in the main checkout is such a folder. A command
+        # link in node_modules/.bin is still found in every folder above. Measured against
+        # npm 10.9.8 with `npx --no --offline`, 24 Dec 2026. The kit's guard allows the
+        # blocked ones.
+        *[("install guard, in a folder that is its own npm prefix: `%s` blocked" % c,
+           in_app(c), BLOCK, HOOK) for c in (
+            "cd nested && npx @scope/kit",                   # the package is only in the parent's tree
+            "cd nested && npm exec -- @scope/kit",
+            "cd nested && npx battery-app",                  # the PARENT's own name
+            "cd nested && npx battery-cli doctor",           # the PARENT's own command
+            "cd nested/src && npx @scope/kit",               # below the prefix, the prefix still decides
+            "cd vendor && npx @scope/kit",                   # a node_modules alone makes a prefix
+            "cd vendor && npx battery-app",
+        )],
+        *[("install guard, in a folder that is its own npm prefix: `%s` allowed" % c,
+           in_app(c), ALLOW, HOOK) for c in (
+            "cd nested && npx vitest run",                   # a command link, found above
+            "cd nested/src && npx vitest run",
+            "cd vendor && npx vitest run",
+            "cd nested && npx nested-app",                   # the prefix's own name
+            "cd nested/src && npx nested-app",
+            "cd packages/web && npx @scope/kit",             # no manifest here: the root is the prefix
+            "cd packages/web && npx battery-app",
+            "cd packages/web && npx battery-cli doctor",
+        )],
+        # The lexer is new to this file and the install guard is its only reader, so each
+        # rule of how it reads a line has a case here: a command it must still find, and
+        # text it must not mistake for one. A line it cannot finish reading (an unclosed
+        # quote, group or heredoc) must be allowed, never crash: the hook fails closed.
+        *[("install guard, the lexer: `%s` blocked" % c, bash(c), BLOCK, HOOK) for c in (
+            "npm install left-pad # for padding",            # a comment after the command
+            "npm install left-pad > install.log 2>&1",       # redirections are not words
+            "npm install left-pad 2>/dev/null",
+            "> install.log npm install left-pad",            # …wherever they stand on the line
+            "npm > install.log install left-pad",
+            "2>/dev/null npm install left-pad",
+            "npm install>install.log",                       # a word right before `>` is still a word
+            " npm install left-pad",                         # a space before the command
+            "npm \\\n  install left-pad",                    # a line continuation joins the words
+            'npm "inst\\\nall" left-pad',                    # …inside double quotes too
+            "npm \\\ninstall left-pad",                      # …with nothing before the next word
+            "echo ok\nnpm install left-pad",                 # a newline ends a command
+            "# note\nnpm install left-pad",                  # a comment ends at its line
+            "echo a#b; npm install left-pad",                # `#` inside a word is no comment
+            "echo a;npm install left-pad",                   # separators need no spaces
+            "echo a&&npm install left-pad",
+            "echo a|npm install",
+            "npm ci || npm install",                         # the fallback re-resolves
+            "npm ci & npm install left-pad",
+            "npm\tinstall\tleft-pad",                        # a tab separates words
+            "echo $(npm install left-pad)",                  # a command substitution is followed
+            "echo `npm install left-pad`",
+            'echo "$(npm install left-pad)"',                # …inside double quotes too
+            'echo "`npm install left-pad`"',
+            "diff <(npm install left-pad) out.txt",          # a process substitution
+            # the line goes on after a substitution, a quote or a variable closes
+            "echo $(echo a); npm install left-pad",
+            'echo "$(echo a)"; npm install left-pad',
+            "echo `echo a`; npm install left-pad",
+            'echo "`echo a`"; npm install left-pad',
+            "echo ${VAR:-a}; npm install left-pad",
+            "echo cost:5$; npm install left-pad",
+            'echo "``"; npm install left-pad',               # …and an empty one closes at once
+            "echo ``; npm install left-pad",
+            'echo "$()"; npm install left-pad',
+            "echo ${}; npm install left-pad",
+            "npx $",                                         # a lone `$` is still a word it cannot read
+            "echo '' && npm install left-pad",
+            'echo "a \\" b"; npm install left-pad',          # an escaped quote does not close it
+            # a `)` inside quotes, or escaped, does not close the substitution it is in
+            "echo $(echo ')'; npm install left-pad)",
+            'echo $(echo ")"; npm install left-pad)',
+            'echo $(echo "a\\")"; npm install left-pad)',
+            "echo $(echo \\); npm install left-pad)",
+            'echo "$(echo \\); npm install left-pad)"',
+            "echo $(echo $(echo a); npm install left-pad)",  # …nor does an inner one's
+            "echo $(echo $(echo $(echo $(npm install left-pad))))",   # four levels down is read
+            "(npm install left-pad)",                        # a subshell
+            "{ npm install left-pad; }",
+            "if true; then npm install left-pad; fi",
+            "if npm install left-pad; then echo ok; fi",     # each shell keyword is stepped over
+            "if false; then echo a; else npm install left-pad; fi",
+            "if false; then echo a; elif npm install left-pad; then echo b; fi",
+            "while true; do npm install left-pad; done",
+            "while npm install left-pad; do break; done",
+            "until npm install left-pad; do sleep 1; done",
+            "! npm install left-pad",
+            "time npm install left-pad",
+            "nohup npm install left-pad &",
+            "exec npm install left-pad",
+            "FOO=1 npm install left-pad",                    # an assignment before the tool
+            "env FOO=1 npm install left-pad",
+            "env -i PATH=/usr/bin npm install left-pad",
+            "/usr/bin/env npm install left-pad",             # a wrapper named by its path
+            "sudo -u dev npm install left-pad",              # a wrapper's flag and its value…
+            "sudo -g staff npm install left-pad",            # …each flag that takes one
+            "sudo -C 3 npm install left-pad",
+            "sudo --user dev npm install left-pad",
+            "sudo --group staff npm install left-pad",
+            "env -S cfg npm install left-pad",
+            "env -P /usr/bin npm install left-pad",
+            "env --unset FOO npm install left-pad",
+            "env --chdir /tmp npm install left-pad",
+            "env --split-string cfg npm install left-pad",
+            "xargs -n1 npm install < pkgs.txt",
+            'n"p"m install left-pad',                        # quotes inside a word are removed
+            "'npm' install left-pad",
+            "npm 'install' left-pad",
+            "\\npm install left-pad",                        # a backslash before a letter
+            'eval "npm install left-pad"',
+            "eval npm install left-pad",
+            "eval \"eval 'eval \\\"npm install left-pad\\\"'\"",   # eval inside eval inside eval
+            "eval eval eval eval npm install left-pad",      # four levels down is read
+            'bash -lc "npm install left-pad"',               # -c inside a cluster of flags
+            "bash -cl 'npm install left-pad'",               # …at either end of it
+            "bash --norc -c 'npm install left-pad'",         # a long option before it
+            "zsh -c 'npm install left-pad'",                 # each shell by name…
+            "dash -c 'npm install left-pad'",
+            "ksh -c 'npm install left-pad'",
+            "/bin/sh -c 'npm install left-pad'",             # …or by its path
+            'sh -c "cd app && npm install left-pad"',
+            "sh -c \"sh -c 'npm install left-pad'\"",        # a shell inside a shell
+            "sh -c \"sh -c 'sh -c \\\"npm install left-pad\\\"'\"",   # …inside a shell
+            "sudo sh -c 'npm install left-pad'",             # a shell behind a wrapper,
+            "sudo env sh -c 'npm install left-pad'",         # behind two,
+            "sudo -u dev sh -c 'npm install left-pad'",      # behind a wrapper's flag and value,
+            "sudo -g staff sh -c 'npm install left-pad'",
+            "sudo -C 3 sh -c 'npm install left-pad'",
+            "env -i sh -c 'npm install left-pad'",           # behind a flag that takes none,
+            "FOO=1 sh -c 'npm install left-pad'",            # behind an assignment
+            'npm "$(echo install)" left-pad',                # a subcommand the hook cannot read
+            'npm "`echo install`" left-pad',
+            "npm `echo install` left-pad",
+            "cat <<EOF\nsome text\nEOF\nnpm install left-pad",   # the line after a heredoc ends
+            "cat <<'EOF'\ntext\nEOF\nnpm install left-pad",      # …with its word quoted,
+            'cat <<"EOF"\ntext\nEOF\nnpm install left-pad',
+            "cat <<\\EOF\ntext\nEOF\nnpm install left-pad",      # escaped,
+            "cat <<-EOF\n\ttext\n\tEOF\nnpm install left-pad",   # or with tabs stripped
+            "cat <<EOZ\ntext\nEOZ\nnpm install left-pad",        # any word ends a heredoc
+            "cat <<ZED\ntext\nZED\nnpm install left-pad",
+            "cat << EOF\ntext\nEOF\nnpm install left-pad",       # a space before the heredoc's word
+            "npm <<EOF install left-pad\nyes\nEOF",              # words after the heredoc's word
+        )],
+        *[("install guard, the lexer: `%s` allowed" % c, bash(c), ALLOW, HOOK) for c in (
+            "# npm install left-pad",                        # a comment runs nothing
+            "echo hi # npm install left-pad",
+            "echo hi # ; npm install left-pad",              # …to the end of its line
+            "echo ok \\\n#npm install left-pad",             # …and after a continued line
+            "echo npm install left-pad",                     # echo's own words
+            "printf '%s\\n' npm install",
+            "Znpm install left-pad",                         # another tool's name ending in npm
+            "cat <<'EOF'\nnpm install left-pad\nEOF",         # a heredoc body is data
+            "cat <<EOF\nnpm install left-pad\nEOF",
+            "cat <<EOF\nline one\nnpm install left-pad\nEOF",   # …every line of it
+            "cat <<-EOF\n\tnpm install left-pad\n\tEOF",       # …with its tabs stripped
+            "cat <<-EOF\nZEOF\nnpm install left-pad\nEOF",     # …and only tabs
+            "cat << EOF\nnpm install left-pad\nEOF",           # …with a space before its word
+            "cat > notes.md <<'EOF'\nrun: npm install left-pad\nEOF\nnpm ci",
+            'cat <<< "npm install left-pad"',                # a here-string is one word
+            "echo 'npm install left-pad' > install.sh",
+            "echo npm install > plan.txt",
+            "echo npm install >> plan.txt",
+            "echo ok > npm install",                         # a redirect's target is no command
+            "npm ci && npm run build",
+            "npm ci; npm test",
+            "echo one\necho two",
+            "bash -c 'echo hi' && npm ci",
+            "bash scripts/run.sh \"npm install left-pad\"",    # no -c: an argument, not a script
+            'bash -x "npm install left-pad"',
+            "sh -c 'echo a' -c 'npm install left-pad'",       # only the first -c names the script
+            "eval 'echo npm install'",
+            "ls node_modules/.bin | grep -c npm",
+            'gh pr create --title "chore: npm install is blocked" --body-file /tmp/body.md',
+            "npm\\ install left-pad",                         # one word, `npm install`: no such tool
+            "npm install --hel\\p",                           # an escaped letter is that letter
+            'npm "inst\\all" left-pad',                       # in double quotes the backslash stays
+            # text that stays inside the quote or the group it is in
+            'echo "a \\" ; npm install left-pad; \\" b"',
+            'echo "$(echo a); npm install left-pad"',
+            "echo $(echo 'a)' ) '; npm install left-pad; '",
+            'echo $(echo "a)" ) "; npm install left-pad; "',
+            "echo ${VAR:-a; npm install left-pad}",
+            'echo "$(echo \'a\') ; npm install left-pad"',     # …whatever quotes the group holds
+            'echo "$(echo \'\') ; npm install left-pad"',
+            'echo "$(echo "a") ; npm install left-pad"',
+            'echo "$(echo "") ; npm install left-pad"',
+            'echo "$(echo "\\\\") ; npm install left-pad"',
+            'echo "$(echo $(echo a)) ; npm install left-pad"',  # …or groups
+            "echo $(echo a\\ b)",
+            'echo "a \\\n b"',
+            "echo $(npm install --help)",                    # the tool's own help, in a substitution
+            'echo "$(npm install --help)"',
+            "echo `npm install --help`",
+            # a line the lexer cannot finish reading is allowed, and never an error
+            'echo "npm install left-pad',                    # an unclosed quote: one word to the end
+            "echo 'abc",
+            'echo "abc\\',
+            "echo hi \\",
+            "echo $(echo hi",
+            'echo "$(echo hi',
+            'echo $(echo "abc',
+            "echo ${VAR",
+            "echo `echo hi",
+            "cat <<EOF\nnpm install left-pad",                # a heredoc that never ends
+            "cat <<EOF",
+            "cat <<",
+            "echo hi >",
+            "echo hi &>",
+            "bash -c",
+            "env",
+            # KNOWN LIMIT, pinned: nesting is followed four levels down and no further.
+            "echo $(echo $(echo $(echo $(echo $(npm install left-pad)))))",
+            "eval eval eval eval eval npm install left-pad",
+            'sh -c "eval eval eval eval npm install left-pad"',
+        )],
+        # The folder is the payload's `cwd`, the one the session's shell is in. The hook's
+        # own process may run anywhere (the desktop app starts it in the main checkout).
+        ("install guard: Bash in a folder that lacks the tool blocked",
+         at(bash("npx battery-app"), bare_root), BLOCK, HOOK),
+        ("install guard: Bash in the project that has the tool allowed, hook process elsewhere",
+         at(bash("npx battery-app"), tools_root), ALLOW, HOOK, None, bare_root),
+        ("install guard: a `cwd` that is not text is no folder: blocked",
+         at(bash("npx vitest run"), 5), BLOCK, HOOK),
+        ("install guard: a relative `cwd` is no folder, even where the process has the tool: blocked",
+         at(bash("npx vitest run"), "relative/dir"), BLOCK, HOOK, None, tools_root),
+        # `~` in a `cd` is the account's home from the account database, never $HOME. These
+        # run the hook with the database answering a home of the battery's own.
+        ("install guard: `cd ~` is the account's home, which has the tool: allowed",
+         bash("cd ~ && npx vitest run"), ALLOW, tools_home),
+        ("install guard: `cd ~/<folder>` is read below that home: allowed",
+         bash("cd ~/packages/web && npx vitest run"), ALLOW, tools_home),
+        ("install guard: a relative `cd` after `cd ~` is read from there: allowed",
+         bash("cd ~ && cd packages/web && npx @scope/kit"), ALLOW, tools_home),
+        ("install guard: `cd ~/<a prefix of its own>` still judges the package there: blocked",
+         bash("cd ~/nested && npx @scope/kit"), BLOCK, tools_home),
+        ("install guard: `cd ~other` is a home the hook does not read: blocked",
+         bash("cd ~ && cd ~nobody && npx vitest run"), BLOCK, tools_home),
+        ("install guard: `cd ~` with no home in the account database: blocked",
+         bash("cd ~ && npx vitest run"), BLOCK, no_home),
+        ("install guard: `cd ~` is not $HOME: a planted $HOME that has the tool changes nothing",
+         bash("cd ~ && npx vitest run"), BLOCK, bare_home, planted(HOME=tools_root)),
+        # A commit message is one of the places an install gets NAMED. On a sandbox
+        # branch, never the real HOOK: a `git commit` there would ask the real `gh`.
+        ("install guard: a commit message in a heredoc that names an install allowed",
+         bash("git commit -F - <<'EOF'\nchore: say why npm install is blocked\n\n"
+              "Run npm ci instead.\nEOF"), ALLOW, feat_hook),
+        # KNOWN GAP, pinned on purpose. This hook's shell rules read the Bash tool only.
+        # The kit's hook reads a command whichever tool carries it (KIT-984). That routing
+        # is not ported here, so a command that Monitor or the desktop app's terminal
+        # carries is read by none of this file's shell rules, the install guard included.
+        # These two flip to BLOCK, on purpose, the day that port lands.
+        ("install guard: KNOWN GAP (pinned): an install carried by Monitor is not read",
+         {"tool_name": "Monitor", "tool_input": {"command": "npm install left-pad"}},
+         ALLOW, HOOK),
+        ("install guard: KNOWN GAP (pinned): an install typed into the app's terminal is not read",
+         {"tool_name": "mcp__terminal__run_in_terminal",
+          "tool_input": {"command": "npm install left-pad", "cwd": "/tmp"}}, ALLOW, HOOK),
     ]
 
     failures = 0
@@ -2695,6 +3276,64 @@ def main():
         ("stderr reason: rm -rf", bash("rm -rf node_modules"), "rm -rf", HOOK),
         ("stderr reason: internal error fails closed",
          {"tool_name": "Bash", "tool_input": ["ls"]}, "failing closed", HOOK),
+        # The install block is only worth its friction if it says what the command would
+        # do, names the form that IS allowed, and hands the step to the owner.
+        ("stderr reason: an install block says what the command does",
+         bash("npm install left-pad"), "adds or changes a package", HOOK),
+        ("stderr reason: a bare install is pointed at the lockfile-faithful one",
+         bash("npm install"), "`npm ci` (it installs exactly what the lockfile pins)", HOOK),
+        ("stderr reason: an install block routes the step to the owner",
+         bash("pip install requests"), "print the exact command for the owner", HOOK),
+        ("stderr reason: an install block says not to write lockfile entries by hand",
+         bash("npm install left-pad"), "do not write lockfile entries by hand", HOOK),
+        ("stderr reason: an npx block names the tool the project does not have",
+         in_app("npx cowsay hi"), "`npx cowsay` names a tool this project does not have installed", HOOK),
+        ("stderr reason: a machine-wide install says nothing is allowed",
+         bash("brew install jq"), "nothing: this one is always the owner's step", HOOK),
+        # Each kind of install block names the command it read and gives its own reason.
+        ("stderr reason: a fetch-and-run install block names the subcommand",
+         bash("pnpm dlx cowsay"), "`pnpm dlx` fetches a package from a registry and runs it", HOOK),
+        ("stderr reason: an install block for a tool that only fetches and runs",
+         bash("uvx ruff check"), "`uvx` fetches a package from a registry and runs it", HOOK),
+        ("stderr reason: an install block for a subcommand in a variable",
+         bash("npm $SUB left-pad"),
+         "`npm …` takes its subcommand or its package from a variable the hook cannot read", HOOK),
+        ("stderr reason: an npx block for a tool in a variable",
+         in_app('npx "$TOOL"'),
+         "`npx` takes its subcommand or its package from a variable the hook cannot read", HOOK),
+        ("stderr reason: an npx block in a directory the hook cannot read",
+         in_app('cd "$DIR" && npx vitest run'),
+         "`npx vitest` runs in a directory the hook cannot read", HOOK),
+        ("stderr reason: an npm exec install block names the tool",
+         in_app("npm exec -- cowsay"),
+         "`npm exec cowsay` names a tool this project does not have installed", HOOK),
+        ("stderr reason: an install block for an initializer",
+         bash("npm init vite@latest"), "`npm init` fetches a package from a registry and runs it", HOOK),
+        ("stderr reason: an install block for a versioned go install",
+         bash("go install golang.org/x/tools/gopls@latest"),
+         "`go install` installs software for the whole machine or account", HOOK),
+        ("stderr reason: an install block for a flag that adds a package",
+         bash("uv run --with rich python x.py"), "`uv run` adds or changes a package", HOOK),
+        ("stderr reason: an npx block for a version says it would be fetched, with no directory known",
+         bash("npx vitest@4 run"),
+         "`npx vitest@4` names a tool this project does not have installed", HOOK),
+        ("stderr reason: an install block quotes at most 60 characters of the command",
+         in_app("npx " + "a" * 80), "`npx " + "a" * 56 + "` names a tool", HOOK),
+        ("stderr reason: an npx block in a folder that is its own npm prefix names the tool",
+         in_app("cd nested && npx @scope/kit"),
+         "`npx @scope/kit` names a tool this project does not have installed", HOOK),
+        # How the lexer reads a word decides WHICH reason an install block gives: a bare
+        # install re-resolves, an install with a package named adds one.
+        ("stderr reason: a bare install with its errors sent away is still a bare install",
+         bash("npm install 2>/dev/null"),
+         "`npm install` can resolve new versions and rewrite the lockfile", HOOK),
+        ("stderr reason: a bare install ending in a line continuation is still a bare install",
+         bash("npm install \\\n"),
+         "`npm install` can resolve new versions and rewrite the lockfile", HOOK),
+        ("stderr reason: an install of a package with a capital in its name adds a package",
+         bash("npm install Zod"), "`npm install` adds or changes a package", HOOK),
+        ("stderr reason: an install of a package written as one escaped letter adds a package",
+         bash("npm install \\x"), "`npm install` adds or changes a package", HOOK),
     ]
     for _rc in reason_cases:
         name, payload, needle, hook_path = _rc[:4]

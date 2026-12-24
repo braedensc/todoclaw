@@ -48,7 +48,7 @@ usable on its own; the AI features are additive and opt-in.
 [Supabase CLI](https://supabase.com/docs/guides/cli).
 
 ```bash
-npm install
+npm ci           # exactly what package-lock.json pins
 supabase start   # local Postgres + Auth (Docker)
 npm run dev      # Vite dev server
 ```

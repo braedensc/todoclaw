@@ -187,6 +187,8 @@ These apply every session without exception:
 2. **Git pre-commit hooks** (Husky + secretlint) — guard commit contents locally (bypassable with `--no-verify`, but caught by CI).
 3. **CI + branch protection** — the unbypassable gate on every PR. Same checks: secretlint, lint, types, tests.
 
+**You install only what the lockfile pins.** Layer 1 includes an install guard (ADR 2026-12-24). `npm ci` is allowed, and so is `npx <tool>` for a tool it installed. Blocked: `npm install` (bare or with a package), `npm update`, `npm audit fix`, `pip install`, `brew install`, and `npx`/`uvx`/`pnpm dlx` of a tool the project does not have — an install runs other people's code as Braeden's account, so which code arrives is his decision, like a merge. When a package or a new version is needed, **print the exact command for him** with one line on why, and never write `package-lock.json` entries by hand. A grep or a commit message that only names an install is fine. The guard reads Bash commands and is advisory like every pattern guard; never respell a blocked command.
+
 At the database layer: **RLS on every table** (`user_id = auth.uid()`). No raw SQL — Supabase query builder only. Input validated with Zod at every boundary.
 
 Two hard rules that RLS does **not** cover — each has a deterministic CI guard so a violation cannot merge unnoticed:

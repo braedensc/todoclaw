@@ -21,8 +21,13 @@ troubleshooting. Filled in incrementally as the stack is wired up.
 
 ```bash
 nvm use                 # select Node 22 (.nvmrc)
-npm install             # installs deps + sets up Husky pre-commit hook
+npm ci                  # installs what package-lock.json pins + sets up the Husky pre-commit hook
 ```
+
+Use `npm ci`, not `npm install`: it installs exactly what the lockfile pins, and it is the
+only install a Claude session may run (the install guard, `.claude/hooks/README.md`). If
+your npm has `ignore-scripts` set, run `npm run prepare` afterwards to wire the hook.
+Adding or updating a package is Braeden's step, in his own terminal.
 
 ## Environment variables
 
@@ -217,6 +222,6 @@ supabase functions serve        # serve all functions, hot-reload; http://127.0.
 
 - **`vite: command not found` / engine errors** — wrong Node. Run `nvm use` (need Node 22).
 - **`tsc -b` fails on `Buffer`/`Request` in Vite's types** — `@types/node` missing; run
-  `npm install`.
+  `npm ci`.
 - **Port 5173 already in use** — another `vite dev` is running; stop it or Vite picks the next
   free port.
