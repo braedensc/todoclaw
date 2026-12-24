@@ -10,6 +10,12 @@ name: Cron health check
 # any sustained non-2xx == a cron failing) and cron.job_run_details for failed runs, then opens/updates
 # a GitHub issue. Read-only. Runs on Actions' best-effort schedule, so it catches SUSTAINED failures
 # (a job down for a while), not a single blip — which is what matters for an always-on minute cron.
+#
+# It also asks how big the database is. Over the free plan's limit Supabase refuses every request with
+# HTTP 402 (17 days in December 2026), so the owner hears of it at 70, 90 and 100 percent. The limit, the
+# words and the tests live in scripts/check-app-up.mjs. A size that can't be read turns the run red, and
+# pipeline-failure-alert.yml reports that. So does a database that never answers: each question has its own
+# time limit, because a job past its limit counts as cancelled, and that would not be reported.
 
 on:
   schedule:
@@ -20,10 +26,14 @@ permissions:
   contents: read
   issues: write
 
+# One run at a time, so that two can't open two issues for one trouble.
+concurrency: cron-health
+
 jobs:
   health:
     name: Check pg_cron / dispatch health
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Preflight — is the DB URL configured?
         id: pre
@@ -41,6 +51,7 @@ jobs:
       - name: Query recent cron/dispatch failures
         id: check
         if: steps.pre.outputs.configured == 'true'
+        timeout-minutes: 4
         env:
           PGURL: ${{ secrets.BACKUP_DATABASE_URL }}
         run: |
@@ -119,6 +130,15 @@ jobs:
               `cc @${owner} — the dispatch/push pipeline is failing.`,
             ].join('\n')
             const open = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 })
+            // While the back end is down, these calls fail with it. The app's own issue says so once
+            // (scripts/check-app-up.mjs), so a comment here at every check would only repeat it.
+            const alarm = (i) =>
+              i.user?.login === 'github-actions[bot]' &&
+              /<!-- alarm:app (?!.*("over"|\["page"\]))/.test(i.body || '')
+            if (open.data.some(alarm)) {
+              core.info('The app is down, and its own issue says so.')
+              return
+            }
             const existing = open.data.find((i) => i.title === title && !i.pull_request)
             if (existing) {
               await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body })
@@ -127,3 +147,34 @@ jobs:
               const created = await github.rest.issues.create({ owner, repo, title, body, assignees: [owner] })
               core.info(`Opened #${created.data.number}`)
             }
+
+      # Asked even when a step above failed. Every database of the project counts toward the limit.
+      # The log is public, so the number is masked in it.
+      - name: Ask the database how big it is
+        id: size
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        env:
+          PGURL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          bytes=$(psql "$PGURL" -At -c 'select sum(pg_database_size(datname)) from pg_database') || {
+            echo "::error::Could not read the database's size. Is BACKUP_DATABASE_URL set, and does the database answer?"
+            exit 1
+          }
+          echo "::add-mask::$bytes"
+          echo "bytes=$bytes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: ${{ !cancelled() && steps.size.outcome == 'success' }}
+        with:
+          persist-credentials: false
+
+      - name: Warn the owner before it is full
+        if: ${{ !cancelled() && steps.size.outcome == 'success' }}
+        uses: actions/github-script@v9
+        env:
+          DB_BYTES: ${{ steps.size.outputs.bytes }}
+        with:
+          script: |
+            const { checkSize } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/check-app-up.mjs`)
+            await checkSize({ github, context, core, env: process.env })

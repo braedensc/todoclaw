@@ -202,7 +202,7 @@ credential exists.
 | Workflow | Trigger | Secrets | Variables |
 |---|---|---|---|
 | `pipeline-safe-outputs.yml` | `workflow_call` (never standalone) | `LINEAR_API_KEY` | — |
-| `pipeline-failure-alert.yml` | `workflow_run` (watches `CI`, `DB Backup`) | none | — |
+| `pipeline-failure-alert.yml` | `workflow_run` (its own watch list) | none | — |
 | `pipeline-review.yml` | `pull_request`, manual | `ANTHROPIC_API_KEY`, `LINEAR_API_KEY` | `PIPELINE_REVIEW_MODEL` (opt) |
 | `pipeline-dispatch.yml` | cron `*/15`, manual, `repository_dispatch` | `LINEAR_API_KEY`, `ANTHROPIC_API_KEY`, **push credential** | `PIPELINE_APP_ID`, `PIPELINE_MODEL` (opt), `PIPELINE_DISPATCH_ENABLED` (kill switch) |
 | `pipeline-bounce.yml` | `workflow_run`, manual | `LINEAR_API_KEY`, `ANTHROPIC_API_KEY`, **push credential** | `PIPELINE_APP_ID`, `PIPELINE_MODEL` (opt) |
@@ -271,7 +271,8 @@ git mv templates/workflows/pipeline-failure-alert.yml .github/workflows/pipeline
 
 No secrets at all. Turn it on early so a later activation that fails is visible.
 
-**Watch list: `'CI'` and `'DB Backup'`** — corrected in TOD-108. It *shipped*
+**Watch list: `'CI'` and `'DB Backup'`** — corrected in TOD-108; the file has
+what was added since. It *shipped*
 watching `'Deploy (prod)'`, which todoclaw's own `deploy-failure-alert.yml`
 already watched. Both open-or-comment on an issue keyed by an exact title match,
 and their titles differ (`🚨 Production deploy is failing` vs
@@ -287,6 +288,7 @@ what nothing else did:
 |---|---|
 | `CI` (`ci.yml`) | Runs on push to `main`. A post-merge CI failure also stops `deploy.yml`, which triggers on CI completing — so nothing downstream fires and nothing else says so. |
 | `DB Backup` (`backup.yml`) | Daily cron, no other consumer. A silently failing backup is only discovered when it is needed. |
+| `App uptime check` (`frontend-uptime.yml`), `Cron health check` (`cron-health.yml`) | They watch the live app. Red means that they could not look or could not tell, so nobody watches it until that is repaired. |
 
 The `head_branch == 'main'` guard keeps PR runs of `CI` out of it — a red feature
 branch is the author's normal feedback loop, not an outage. Scheduled runs report
