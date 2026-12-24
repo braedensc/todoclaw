@@ -1,5 +1,7 @@
 # Dependabot opens a pull request when a dependency has a newer version or a
-# known vulnerability. Each PR runs the normal CI; a person merges it.
+# known vulnerability. Each PR runs the normal CI. A green npm update is merged
+# by .github/workflows/dependabot-merge.yml once its gate passes; a person
+# merges everything else, updates to GitHub Actions included.
 #
 # Two rules keep an update from breaking the install:
 #   - Packages that only work together are one group, so they arrive in one

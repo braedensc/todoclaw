@@ -42,6 +42,10 @@ on:
       # it runs every two hours with no pull request of its own to go red on, so
       # without this it is red only in the Actions tab (TOD-125 review).
       - 'PR conflict monitor'
+      # It runs from main with no pull request of its own to go red on. A failure there
+      # means it could not read GitHub, GitHub refused a merge the gate passed, or it merged
+      # and then could not start CI on main (ADR 2026-12-23).
+      - 'Dependabot merge'
     types: [completed]
 
 permissions:

@@ -20,6 +20,11 @@ on:
   # removed (the default PR activity types — opened/synchronize/reopened — don't cover labels).
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  # Started by hand, or by dependabot-merge.yml right after it merges. A merge made with a
+  # workflow's own token starts no `push` run, so without this `main` would go untested
+  # after one, and `Deploy (prod)` waits for a green run here. On `main` this is the run a
+  # push would have started; the two pull-request-only jobs skip themselves.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -502,6 +507,14 @@ jobs:
       - name: GitHub REST fallback selftest (no merge capability)
         run: npm run test:gh-fallback
 
+      # The gate dependabot-merge.yml asks before it merges (ADR 2026-12-23). That workflow
+      # runs only from `main`, after CI, so this battery is the one place its decision is
+      # exercised on a pull request: every rule, that evidence it could not read holds, that
+      # the script's own calls to GitHub are all GETs, and that this file's job names and
+      # manual trigger still match what the gate and the workflow rely on.
+      - name: Dependabot merge gate selftest
+        run: npm run test:dependabot-merge
+
       # The staged workflows are inert, which means nothing else ever parses
       # them: a YAML syntax error, or a reference to a script that was renamed
       # away, would sit undetected until someone runs `git mv` to activate one —
@@ -531,6 +544,9 @@ jobs:
           # TOD-125: the conflict monitor runs a kit script on a schedule, and nothing else
           # here reads that reference.
           staged += [pathlib.Path(".github/workflows/pr-conflict-monitor.yml")]
+          # The Dependabot merge workflow runs its gate script from `main`, where no pull
+          # request's CI would notice the script going missing.
+          staged += [pathlib.Path(".github/workflows/dependabot-merge.yml")]
 
           for f in staged:
               text = f.read_text(encoding="utf-8")

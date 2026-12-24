@@ -420,6 +420,6 @@ compute overage.)
 When a Dependabot / secret-scanning / Sentry alert fires:
 1. Assess severity.
 2. Let Dependabot open the fix PR (or Claude bumps it); CI runs the full gate.
-3. Review → merge → deploy.
+3. Review → merge → deploy. (A green minor or patch update for npm merges by itself: ADR 2026-12-23.)
 4. **If a key leak is suspected, rotate the affected key immediately** at its provider dashboard,
    then update the corresponding env var / Actions secret.

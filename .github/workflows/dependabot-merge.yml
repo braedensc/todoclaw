@@ -1,0 +1,252 @@
+name: Dependabot merge
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Merges a Dependabot pull request for npm once EVERY check on it is green, then
+# starts CI on main. Decision and reasoning: docs/adr/2026-12-23-dependabot-updates-
+# merge-after-green-ci.md. The gate is scripts/check_dependabot_merge.py.
+#
+# ── WHAT IT MERGES ───────────────────────────────────────────────────────────
+# Only a pull request that Dependabot opened, whose every commit is Dependabot's
+# own signed commit, that changes package.json and package-lock.json and nothing
+# else, moves no dependency to a breaking version, adds no install script, and
+# has every check green on the commit being merged. Anything else is left for a
+# person, and a hold that will not clear by itself is explained in a comment on
+# the pull request. Updates to GitHub Actions never qualify: they change
+# workflow files.
+#
+# ── WHY NOT GITHUB'S OWN AUTO-MERGE SWITCH ───────────────────────────────────
+#   • It waits for the REQUIRED checks only. main requires 4 of CI's 15 jobs, so
+#     it would merge while the browser smoke test was still running, or red.
+#   • It cannot be switched on once the required checks are green ("clean
+#     status"), so it cannot be made to wait for the rest.
+#   • A merge it makes on a workflow's token starts no `push` run. CI would not
+#     run on main, and `Deploy (prod)` waits for a green CI run on main.
+# So this workflow waits for the whole CI run, judges the pull request, merges
+# the exact commit it judged, and starts CI on main itself. Branch protection
+# still applies to that merge: GitHub refuses it if a required check is not
+# green, whatever this file says.
+#
+# ── WHERE IT RUNS ────────────────────────────────────────────────────────────
+# `workflow_run` reads THIS FILE and the gate script from the DEFAULT branch. A
+# pull request cannot bring its own copy of either, and a change here takes
+# effect only once it is on main. The job reads the pull request through the
+# API as data. It never checks out or runs the pull request's code.
+#
+# ── TO TURN IT OFF ───────────────────────────────────────────────────────────
+# Set the repository variable DEPENDABOT_MERGE to `off` (Settings → Secrets and
+# variables → Actions → Variables), or disable this workflow in the Actions
+# tab. Neither needs a pull request. Run it by hand with a pull request number
+# to see what the gate would decide; a run started by hand merges nothing.
+# ══════════════════════════════════════════════════════════════════════════════
+
+on:
+  workflow_run:
+    # Must match ci.yml's top-level `name:` exactly.
+    workflows: ['CI']
+    types: [completed]
+    # Filters on the branch CI ran for, so an ordinary pull request starts no run here, and
+    # neither does a Dependabot update to GitHub Actions (`dependabot/github_actions/**`).
+    branches: ['dependabot/npm_and_yarn/**']
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Report what the gate decides for this pull request. Merges nothing.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    name: Merge a green Dependabot update
+    # A branch name proves nothing: the gate checks who opened the pull request and who
+    # wrote its commits. This only keeps the job from starting for runs that cannot
+    # qualify: CI that did not pass, a fork, a push that was not a pull request.
+    if: >-
+      vars.DEPENDABOT_MERGE != 'off' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # One at a time for each pull request. Never cancelled: a merge is not interrupted.
+    concurrency:
+      group: dependabot-merge-${{ github.event.workflow_run.head_branch || inputs.pr_number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # the merge
+      pull-requests: write # the merge, and the comment that says what happened
+      actions: write # starting CI on main afterwards
+      checks: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      # The default branch's copy of the gate. A run started by hand takes the branch it
+      # was started on, so a change to the gate can be tried before it merges; that kind
+      # of run never reaches the merge step.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.repository.default_branch || github.ref }}
+          persist-credentials: false
+
+      - name: Which pull request?
+        id: pr
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_PR: ${{ inputs.pr_number }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            case "$INPUT_PR" in
+              '' | *[!0-9]*)
+                echo "::error::pr_number must be a number"
+                exit 1
+                ;;
+            esac
+            echo "number=$INPUT_PR" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          number=$(python3 scripts/check_dependabot_merge.py find --repo "$REPO" --sha "$SHA" --branch "$BRANCH")
+          if [ -z "$number" ]; then
+            echo "::notice::No open pull request has this branch at $SHA: it was merged, closed or pushed to again. Nothing to do."
+            exit 0
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      # CI has finished, but a check from elsewhere (the preview deploy, say) may still be
+      # running. `pending` means exactly that: wait and ask again, at most five minutes. A
+      # check that is not finished is never read as green. If GitHub cannot be read the
+      # step fails, and the run goes red rather than quietly doing nothing.
+      - name: Judge it
+        id: gate
+        if: steps.pr.outputs.number != ''
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          set -euo pipefail
+          verdict="$RUNNER_TEMP/verdict.json"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            evidence="$RUNNER_TEMP/evidence-$attempt"
+            python3 scripts/check_dependabot_merge.py gather --repo "$REPO" --pr "$PR" --out "$evidence"
+            if [ -n "$SHA" ]; then
+              python3 scripts/check_dependabot_merge.py decide --evidence "$evidence" --expect-sha "$SHA" > "$verdict"
+            else
+              python3 scripts/check_dependabot_merge.py decide --evidence "$evidence" > "$verdict"
+            fi
+            [ "$(jq -r .pending "$verdict")" = "true" ] || break
+            echo "Something has not finished yet; asking again in 30 seconds (attempt $attempt of 10)."
+            sleep 30
+          done
+          {
+            echo "### Dependabot merge: pull request #$PR"
+            echo
+            python3 scripts/check_dependabot_merge.py explain --verdict "$verdict"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "qualifies=$(jq -r .qualifies "$verdict")" >> "$GITHUB_OUTPUT"
+          echo "tell=$(jq -r .tell "$verdict")" >> "$GITHUB_OUTPUT"
+          echo "head=$(jq -r '.head_sha // empty' "$verdict")" >> "$GITHUB_OUTPUT"
+
+      # THE ONE WRITE THAT MATTERS. `sha` makes GitHub merge only if the head is still the
+      # commit the gate judged: a push in between gets a 409, and CI on the new commit
+      # starts all of this again. Squash, as every merge into main is.
+      - name: Merge it
+        id: merge
+        if: github.event_name == 'workflow_run' && steps.gate.outputs.qualifies == 'true'
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.gate.outputs.head }}
+        run: |
+          set -uo pipefail
+          answer=$(gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD" 2>&1)
+          code=$?
+          if [ "$code" -eq 0 ] && [ "$(printf '%s' "$answer" | jq -r '.merged // false' 2> /dev/null)" = "true" ]; then
+            echo "outcome=merged" >> "$GITHUB_OUTPUT"
+            echo "commit=$(printf '%s' "$answer" | jq -r .sha)" >> "$GITHUB_OUTPUT"
+            echo "::notice::Merged #$PR at $HEAD."
+          elif printf '%s' "$answer" | grep -q 'HTTP 409'; then
+            echo "outcome=moved" >> "$GITHUB_OUTPUT"
+            echo "::notice::#$PR got a new commit while this ran. CI on that commit starts this again."
+          else
+            echo "outcome=refused" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$answer" | tail -n 3
+            echo "::error::The gate passed, and GitHub refused to merge #$PR. It is left for a person."
+          fi
+
+      # A merge made with this token starts no `push` run, so start CI on main here. If
+      # that fails the step fails: main untested after a merge must not be quiet.
+      - name: Start CI on main
+        id: ci
+        if: steps.merge.outputs.outcome == 'merged'
+        env:
+          COMMIT: ${{ steps.merge.outputs.commit }}
+        run: |
+          set -euo pipefail
+          sleep 20
+          runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$COMMIT&per_page=1" --jq .total_count)
+          if [ "$runs" -gt 0 ]; then
+            echo "state=already running" >> "$GITHUB_OUTPUT"
+            echo "CI already has a run for $COMMIT."
+          else
+            gh workflow run ci.yml --repo "$REPO" --ref "$DEFAULT_BRANCH"
+            echo "state=started" >> "$GITHUB_OUTPUT"
+            echo "Started CI on $DEFAULT_BRANCH."
+          fi
+
+      # One comment for each outcome on each commit: a merge, a refusal, or a hold that
+      # will not clear by itself. A red or unfinished check gets none, since the checks
+      # list already shows it.
+      - name: Say what happened on the pull request
+        if: >-
+          always() && github.event_name == 'workflow_run' && steps.pr.outputs.number != '' &&
+          (steps.merge.outputs.outcome == 'merged' || steps.merge.outputs.outcome == 'refused' ||
+           (steps.gate.outputs.tell == 'true' && steps.merge.outputs.outcome == ''))
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.gate.outputs.head }}
+          OUTCOME: ${{ steps.merge.outputs.outcome || 'held' }}
+          CI_STATE: ${{ steps.ci.outputs.state || 'not started (see this workflow run)' }}
+        run: |
+          set -euo pipefail
+          mark="<!-- dependabot-merge $OUTCOME $HEAD -->"
+          if gh api "repos/$REPO/issues/$PR/comments?per_page=100" --paginate --jq '.[].body' | grep -qF -- "$mark"; then
+            echo "Already said on #$PR for this commit."
+            exit 0
+          fi
+          body="$RUNNER_TEMP/comment.md"
+          {
+            case "$OUTCOME" in
+              merged)
+                echo "**Merged by the Dependabot merge workflow.** Every check on \`${HEAD:0:7}\` was green and the update passed the gate."
+                echo
+                echo "CI on \`$DEFAULT_BRANCH\`: $CI_STATE. A green run there deploys, as after any merge."
+                ;;
+              refused)
+                echo "**Not merged.** The update passed the gate, but GitHub refused the merge. It is left for a person, and the workflow run has GitHub's answer."
+                ;;
+              *)
+                echo "**Not merged automatically: this update needs a person.**"
+                echo
+                python3 scripts/check_dependabot_merge.py explain --verdict "$RUNNER_TEMP/verdict.json" --held-only
+                ;;
+            esac
+            echo
+            echo "How this works: \`docs/adr/2026-12-23-dependabot-updates-merge-after-green-ci.md\`."
+            echo "$mark"
+          } > "$body"
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$body" --silent
+          echo "Commented on #$PR."
+
+      - name: Fail if GitHub refused the merge
+        if: steps.merge.outputs.outcome == 'refused'
+        run: |
+          echo "::error::The gate passed and GitHub refused the merge. The 'Merge it' step has GitHub's answer."
+          exit 1
