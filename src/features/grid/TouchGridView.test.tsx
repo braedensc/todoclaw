@@ -611,6 +611,115 @@ describe('TouchGridSurface hold-drag', () => {
     expect(updateMutate).not.toHaveBeenCalled()
   })
 
+  it('cancels touchend on a chip, so no click follows the tap onto the sheet it opened', () => {
+    tasksFixture = [
+      makeTask({ text: 'Tap me', x: 0.2, y: 0.8 }),
+      makeTask({ text: 'Asleep', x: 0.8, y: 0.2, start_date: '2999-01-01' }),
+    ]
+    render(<TouchHarness />)
+    for (const chip of screen.getAllByTestId('touch-chip')) {
+      // fireEvent returns false when the handler called preventDefault.
+      expect(fireEvent.touchEnd(chip)).toBe(false)
+    }
+  })
+
+  it('ignores a press on the sheet that starts under 400ms after the tap that opened it', () => {
+    vi.useFakeTimers()
+    try {
+      tasksFixture = [makeTask({ text: 'Twice' })]
+      render(<TouchHarness />)
+      fireEvent.pointerDown(chipFor('Twice'))
+      fireEvent.pointerUp(window)
+      const press = () => {
+        const done = screen.getByRole('button', { name: '✓ Done' })
+        fireEvent.pointerDown(done)
+        fireEvent.click(done, { detail: 1 })
+      }
+      act(() => {
+        vi.advanceTimersByTime(399)
+      })
+      press()
+      expect(markDoneMutate).not.toHaveBeenCalled()
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      press()
+      expect(markDoneMutate).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a press that starts under 400ms after a cluster row opened the sheet', () => {
+    vi.useFakeTimers()
+    try {
+      tasksFixture = [
+        makeTask({ id: 'c1', text: 'First of two', x: 0.5, y: 0.5 }),
+        makeTask({ id: 'c2', text: 'Second of two', x: 0.52, y: 0.51 }),
+      ]
+      render(<TouchHarness />)
+      fireEvent.click(within(screen.getByTestId('cluster-bubble')).getByRole('button'))
+      fireEvent.click(screen.getByText('Second of two'))
+      const press = () => {
+        const done = screen.getByRole('button', { name: '✓ Done' })
+        fireEvent.pointerDown(done)
+        fireEvent.click(done, { detail: 1 })
+      }
+      act(() => {
+        vi.advanceTimersByTime(399)
+      })
+      press()
+      expect(markDoneMutate).not.toHaveBeenCalled()
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      press()
+      expect(markDoneMutate).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a press on the dimmed background that starts under 400ms after the tap', () => {
+    vi.useFakeTimers()
+    try {
+      tasksFixture = [makeTask({ text: 'Behind' })]
+      render(<TouchHarness />)
+      fireEvent.pointerDown(chipFor('Behind'))
+      fireEvent.pointerUp(window)
+      const press = () => {
+        const scrim = document.querySelector('.bottom-sheet-scrim')!
+        fireEvent.pointerDown(scrim)
+        fireEvent.click(scrim, { detail: 1 })
+      }
+      act(() => {
+        vi.advanceTimersByTime(399)
+      })
+      press()
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      press()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a keyboard press on the sheet is never ignored as a second tap', () => {
+    tasksFixture = [makeTask({ text: 'Keys' })]
+    render(<TouchHarness />)
+    fireEvent.pointerDown(chipFor('Keys'))
+    fireEvent.pointerUp(window)
+    const done = screen.getByRole('button', { name: '✓ Done' })
+    fireEvent.pointerDown(done) // an ignored press just before...
+    fireEvent.click(done) // ...then Enter / Space: detail 0
+    expect(markDoneMutate).toHaveBeenCalledTimes(1)
+  })
+
   it('keyboard activation (click with detail 0) opens the sheet on a draggable chip', () => {
     tasksFixture = [makeTask({ id: 'h3', text: 'Keyed open' })]
     render(<TouchHarness />)

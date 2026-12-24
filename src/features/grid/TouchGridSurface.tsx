@@ -40,6 +40,11 @@ const DO_NOW = quadrantMeta(0.75, 0.75)
 const SOMEDAY = quadrantMeta(0.25, 0.25)
 const ERRANDS = quadrantMeta(0.75, 0.25)
 
+// The second tap of a quick double tap lands on the sheet the first one opened, where it could
+// press Done (which asks nothing). A press starting this soon after a tap opened the task sheet is
+// ignored; Android's double-tap window is 300ms.
+const SECOND_TAP_MS = 400
+
 // Same paper composition as GridCanvas (center axes over 10×10 graph lines), painted on the
 // SAFE-AREA-PADDED coordinate surface — not the full-bleed backdrop — so the visual center
 // always matches data (0.5, 0.5) even when the top/bottom insets are asymmetric.
@@ -128,6 +133,8 @@ export function TouchGridSurface({
   const [clusterId, setClusterId] = useState<string | null>(null)
   const [movingId, setMovingId] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const tapGuard = useRef<number>() // set while a tap has only just opened the sheet
+  const earlyPress = useRef(false)
 
   // Completion paw stamp — same 900ms flourish as the desktop grid (see GridSurface's
   // doneWithStamp): one fading print blooms at the chip's stored x/y as it leaves the board.
@@ -185,10 +192,20 @@ export function TouchGridSurface({
     else chipNodes.current.delete(id)
   }
 
+  // A finger opens the task sheet from a chip or from a cluster row; both come through here so
+  // both ignore the second tap of a double tap (see SECOND_TAP_MS).
+  const openByTap = (id: string) => {
+    window.clearTimeout(tapGuard.current)
+    tapGuard.current = window.setTimeout(() => {
+      tapGuard.current = undefined
+    }, SECOND_TAP_MS)
+    setSelectedId(id)
+  }
+
   const drag = useHoldDrag({
     surfaceRef: gridRef,
     clamp: (rect) => boxClampBounds(rect, TOUCH_CHIP_HALF_WIDTH, TOUCH_CHIP_HALF_HEIGHT),
-    onTap: (id) => setSelectedId(id),
+    onTap: openByTap,
     onLift: (id) => {
       navigator.vibrate?.(10)
       const n = chipNodes.current.get(id)
@@ -568,71 +585,82 @@ export function TouchGridSurface({
       </div>
 
       {/* Sheets (portaled to body → they stack over this in-tree z-50 overlay). The task sheet
-          is keyed by task id so its rename draft / schedule disclosure reset per task. */}
-      <TouchTaskSheet
-        key={selected?.id ?? 'none'}
-        task={selected}
-        paused={selectedPaused}
-        daysUntilDue={selected ? daysFor(selected) : null}
-        minutesUntilDue={selected ? minutesFor(selected) : null}
-        timeZone={timeZone}
-        reminderOffsets={selected ? (reminders?.get(selected.id) ?? []) : []}
-        onClose={() => setSelectedId(null)}
-        onDone={() => {
-          if (selected) doneWithStamp(selected)
-          setSelectedId(null)
+          is keyed by task id so its rename draft / schedule disclosure reset per task. Its events
+          still pass through this div in React's tree; see SECOND_TAP_MS. Keyboard activation
+          (click detail 0) is never a second tap. */}
+      <div
+        onPointerDownCapture={() => {
+          earlyPress.current = tapGuard.current !== undefined
         }}
-        onDelete={() => {
-          if (selected) void handleDelete(selected)
+        onClickCapture={(e) => {
+          if (earlyPress.current && e.detail !== 0) e.stopPropagation()
         }}
-        onRename={(text) => {
-          if (selected) updateMutate({ id: selected.id, patch: { text } })
-        }}
-        onMove={() => {
-          if (selected) setMovingId(selected.id)
-          setSelectedId(null)
-        }}
-        onSetDue={(due, dueTime) => {
-          if (selected) setDue(selected, due, dueTime)
-        }}
-        onSetRecurring={(frequencyDays) => {
-          if (selected)
-            updateMutate({
-              id: selected.id,
-              patch: {
-                recurring: { frequencyDays, lastDoneAt: null, doneCount: 0 },
-                ongoing: false,
-              },
-            })
-        }}
-        onSetFrequency={(frequencyDays) => {
-          if (selected?.recurring)
-            updateMutate({
-              id: selected.id,
-              patch: { recurring: { ...selected.recurring, frequencyDays } },
-            })
-        }}
-        onRemoveRecurring={() => {
-          if (selected) updateMutate({ id: selected.id, patch: { recurring: null } })
-        }}
-        onSetOngoing={(on) => {
-          if (selected)
-            updateMutate({
-              id: selected.id,
-              patch: on ? { ongoing: true, recurring: null } : { ongoing: false },
-            })
-        }}
-        onSetStartDate={(startDate) => {
-          if (selected) setStartDate(selected, startDate)
-        }}
-        onToggleReminder={(minutes) => {
-          if (selected)
-            reminderWrites.toggle(selected.id, minutes, reminders?.get(selected.id) ?? [])
-        }}
-        onClearReminders={() => {
-          if (selected) reminderWrites.clear(selected.id)
-        }}
-      />
+      >
+        <TouchTaskSheet
+          key={selected?.id ?? 'none'}
+          task={selected}
+          paused={selectedPaused}
+          daysUntilDue={selected ? daysFor(selected) : null}
+          minutesUntilDue={selected ? minutesFor(selected) : null}
+          timeZone={timeZone}
+          reminderOffsets={selected ? (reminders?.get(selected.id) ?? []) : []}
+          onClose={() => setSelectedId(null)}
+          onDone={() => {
+            if (selected) doneWithStamp(selected)
+            setSelectedId(null)
+          }}
+          onDelete={() => {
+            if (selected) void handleDelete(selected)
+          }}
+          onRename={(text) => {
+            if (selected) updateMutate({ id: selected.id, patch: { text } })
+          }}
+          onMove={() => {
+            if (selected) setMovingId(selected.id)
+            setSelectedId(null)
+          }}
+          onSetDue={(due, dueTime) => {
+            if (selected) setDue(selected, due, dueTime)
+          }}
+          onSetRecurring={(frequencyDays) => {
+            if (selected)
+              updateMutate({
+                id: selected.id,
+                patch: {
+                  recurring: { frequencyDays, lastDoneAt: null, doneCount: 0 },
+                  ongoing: false,
+                },
+              })
+          }}
+          onSetFrequency={(frequencyDays) => {
+            if (selected?.recurring)
+              updateMutate({
+                id: selected.id,
+                patch: { recurring: { ...selected.recurring, frequencyDays } },
+              })
+          }}
+          onRemoveRecurring={() => {
+            if (selected) updateMutate({ id: selected.id, patch: { recurring: null } })
+          }}
+          onSetOngoing={(on) => {
+            if (selected)
+              updateMutate({
+                id: selected.id,
+                patch: on ? { ongoing: true, recurring: null } : { ongoing: false },
+              })
+          }}
+          onSetStartDate={(startDate) => {
+            if (selected) setStartDate(selected, startDate)
+          }}
+          onToggleReminder={(minutes) => {
+            if (selected)
+              reminderWrites.toggle(selected.id, minutes, reminders?.get(selected.id) ?? [])
+          }}
+          onClearReminders={() => {
+            if (selected) reminderWrites.clear(selected.id)
+          }}
+        />
+      </div>
 
       <TouchClusterSheet
         group={openGroup}
@@ -640,7 +668,7 @@ export function TouchGridSurface({
         onClose={() => setClusterId(null)}
         onPick={(task) => {
           setClusterId(null)
-          setSelectedId(task.id)
+          openByTap(task.id)
         }}
       />
 

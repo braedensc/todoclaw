@@ -54,10 +54,11 @@ export interface TouchGridChipProps {
   chipRef?: (node: HTMLButtonElement | null) => void
   /**
    * Pointer-down from useHoldDrag.startHold — press-and-hold lifts the chip into a drag; a
-   * quick release is delivered back as the tap. When wired, plain pointer clicks are ignored
-   * (the hook owns tap detection) and only KEYBOARD activation (click detail 0) falls through
-   * to onTap, so Enter/Space still opens the sheet. Wired for every chip — a paused chip drags
-   * like any other (moving one just updates where it lands on wake).
+   * quick release is delivered back as the tap. When wired, the browser's own click after a tap
+   * is cancelled, other pointer clicks are ignored (the hook owns tap detection) and only
+   * KEYBOARD activation (click detail 0) falls through to onTap, so Enter/Space still opens the
+   * sheet. Wired for every chip — a paused chip drags like any other (moving one just updates
+   * where it lands on wake).
    */
   onHoldStart?: (event: React.PointerEvent) => void
   /** Open this task's action sheet. */
@@ -135,10 +136,14 @@ export function TouchGridChip({
       onPointerDown={onHoldStart}
       // With hold-drag wired, the hook owns pointer tap detection (its pointerup fires onTap);
       // only keyboard activation — click with detail 0 — falls through here, so Enter/Space
-      // still opens the sheet. Without it (paused chips), every click is the tap.
+      // still opens the sheet. Without it, every click is the tap.
       onClick={(e) => {
         if (!onHoldStart || e.detail === 0) onTap()
       }}
+      // The sheet opens on pointerup, BEFORE the browser sends a touch's click — which would then
+      // land on the sheet (its scrim closes it; a button in it gets pressed). Cancelling touchend
+      // suppresses that click.
+      onTouchEnd={onHoldStart ? (e) => e.preventDefault() : undefined}
       title={task.text}
       // The before: pseudo-element extends the TAP target ~10px beyond each edge (a bare
       // title-only chip is ~24px tall — far under the 44pt touch guideline) while the visible
