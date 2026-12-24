@@ -113,7 +113,7 @@ are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-002
    - Import the GitHub repo (OAuth). Framework preset: Vite; build `npm run build`; output
      `dist`. `vercel.json` already sets the security headers/CSP.
    - Add **production env vars**: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (cloud values).
-3. **GitHub Actions secrets** (repo → Settings → Secrets → Actions) — enables daily backups:
+3. **GitHub Actions secrets** (repo → Settings → Secrets → Actions) — enables weekly backups:
 
    | Secret | Value |
    |---|---|
@@ -122,7 +122,7 @@ are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-002
 
 ### Backups
 
-`.github/workflows/backup.yml` runs **daily (09:00 UTC)** + on-demand. It `pg_dump`s the
+`.github/workflows/backup.yml` runs **weekly (Sundays 09:23 UTC)** + on-demand. It `pg_dump`s the
 `public` schema (via the **session pooler**, IPv4, as the `postgres` user), encrypts with
 AES-256, and uploads an **encrypted artifact (90-day retention)**. Until both secrets are set it
 runs green but skips. Trigger manually from the **Actions** tab to test. **Verified working
@@ -150,7 +150,7 @@ restore → rows + RLS recovered.
 - **Network / IP restrictions → OFF for now (deliberate).** They gate only *direct DB*
   connections (port 5432), **not the API** — and the API (anon key + RLS + JWT) is the actual
   internet-facing surface, already locked down. Turning them on would:
-  - **break the daily backup job** — GitHub Actions runners have no stable IP (huge rotating
+  - **break the backup job** — GitHub Actions runners have no stable IP (huge rotating
     Azure ranges; can't be allow-listed without effectively allowing the internet), and
   - **block `db push`** from a roaming dev laptop.
   Direct DB access is already gated by secret role passwords **+ SSL**, which is sufficient for

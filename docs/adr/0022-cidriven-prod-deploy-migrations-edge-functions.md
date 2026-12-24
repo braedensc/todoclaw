@@ -51,13 +51,13 @@ production project after every green CI on `main`.
 - **Rollback is not `git revert`.** Supabase never auto-runs `down` migrations; reverting a
   migration file only stops it re-applying. Roll back a schema change by running that migration's
   hand-written `-- down:` block via `psql "$SESSION_POOLER_URL"`, then deleting its
-  `schema_migrations` row — or restore the daily encrypted backup for a data-lossy change (take an
+  `schema_migrations` row — or restore the encrypted backup for a data-lossy change (take an
   on-demand backup **before** a risky migration). `vercel rollback` reverts the frontend.
 - **Deferred / accepted tradeoffs.** No path-filtering — every green main CI redeploys all three
   functions (safe version churn, not downtime; `workflow_run` can't use native `paths` filters and a
   git-diff gate wasn't worth the v1 complexity). No Supabase-in-CI schema validation (ADR-0011
   stands) — a *semantically* wrong-but-applies migration isn't caught automatically; mitigations are
-  local `supabase db reset` before the PR + the `--dry-run` audit + the daily backup. A
+  local `supabase db reset` before the PR + the `--dry-run` audit + the encrypted backup. A
   migration-safety lint (block unmarked `drop`/`truncate`) and an `environment: production`
   required-reviewer are noted as future hardening.
 

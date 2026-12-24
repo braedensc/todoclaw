@@ -28,3 +28,8 @@ the dump still scoped to `--schema=public`. Tradeoff accepted: the backup secret
 DB credential (rotate if exposed). `backup_ro` is created and reserved for restoring strict
 least-privilege once we add the Supabase **IPv4 add-on** or a **self-hosted runner**. Backup →
 encrypt → upload verified working in prod (encrypted artifact produced).
+
+**Update (2026-12-24) — one copy a week.** The backup now runs once a week (Sundays, 09:23 UTC)
+instead of daily; the 90-day retention stays, so about 13 copies are kept instead of 90. One a week
+is enough for an app of this size. Tradeoff accepted: a lost database costs up to a week of changes
+instead of a day, so take an on-demand copy before a risky migration (ADR-0022).
