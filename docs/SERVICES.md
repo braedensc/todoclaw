@@ -399,10 +399,15 @@ The API has **no free tier** — every call costs real money. Two independent co
 ### Supabase — Free tier can't bill you (nothing to configure)
 
 "You will not be charged while using the Free Plan" — no payment method, no overage billing; hitting
-a limit makes the project **read-only / paused**, never a charge. There is **no $-threshold alert**
-feature (Spend Cap is an org-level, **Pro-only** setting, effectively $0 on Free). Monitor manually
-at **Dashboard → [org] → Usage**. The keep-alive cron prevents the inactivity pause; the free-tier
-limits are the only "cap", and they pause rather than bill.
+a limit never costs money, but it can take the app down: Supabase then refuses **every** request with
+HTTP 402, sign-in included (17 days in December 2026). A paid plan lifts that at once; otherwise it
+lasts until the next billing period. There is **no $-threshold alert** feature (Spend Cap is an
+org-level, **Pro-only** setting, effectively $0 on Free).
+
+`cron-health.yml` opens an issue when the database reaches 70 percent of its 500 MB and adds a comment at
+90 and at 100. After a move to a paid plan, give it the new limit (`LIMIT_BYTES` in
+`scripts/check-app-up.mjs`). All limits of the plan are at **Dashboard → [org] → Usage**. The keep-alive
+cron prevents the inactivity pause.
 
 ### Vercel — Hobby can't bill you either (confirm default alerts)
 

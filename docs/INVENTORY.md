@@ -107,17 +107,17 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 ### 3e. GitHub Actions — Secrets
 | Variable | Kind | Used by | Purpose / notes |
 |---|---|---|---|
-| `BACKUP_DATABASE_URL` | **secret** | backup + deploy | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations reuse it |
+| `BACKUP_DATABASE_URL` | **secret** | backup + deploy + cron-health | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations and the cron health check reuse it |
 | `BACKUP_GPG_PASSPHRASE` | **secret** | backup | AES-256 passphrase to encrypt the daily dump. **Lose it ⇒ backups undecryptable** |
 | `SUPABASE_ACCESS_TOKEN` | **secret** | deploy | Supabase personal access token for the function-deploy Management API |
-| `SUPABASE_ANON_KEY` | public value, stored as secret | keepalive | Prod anon key (secret only for log-masking hygiene) |
+| `SUPABASE_ANON_KEY` | public value, stored as secret | keepalive + frontend-uptime | Prod anon key (secret only for log-masking hygiene) |
 | `DISPATCH_SECRET` | **secret** | notify | Same value as the Supabase secret — the dispatcher's caller gate. The pg_cron tick (§4a) reads the same value from Vault under the name `dispatch_secret` |
 
 ### 3f. GitHub Actions — Variables
 | Variable | Kind | Used by | Purpose / notes |
 |---|---|---|---|
 | `SUPABASE_PROJECT_REF` | public | deploy | Prod ref `hknmhkzumkjhylxclrcy` — selects the project to deploy |
-| `SUPABASE_URL` | public | keepalive | Prod project URL for the anti-pause ping |
+| `SUPABASE_URL` | public | keepalive + frontend-uptime | Prod project URL for the anti-pause ping and the uptime check |
 | `DISPATCH_URL` | public | notify | `…/functions/v1/dispatch-messages` endpoint, POSTed hourly by the **backup** workflow. The primary per-minute tick is pg_cron, which reads the same URL from Vault as `dispatch_messages_url` (§4a) |
 | `PR_CONFLICT_PAGE_TO` | public, optional — **not set on this repo** | pr-conflict-monitor | Logins or `org/team`, comma-separated, paged on a conflict. Listed here because the monitor reads it, not because it exists: unset ⇒ the PR's author when that is a person, else a person who owns the repo, which on this user-owned repo reaches the owner. Set it only to page someone else |
 
@@ -135,7 +135,7 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 - `VITE_SUPABASE_ANON_KEY` = `SUPABASE_ANON_KEY` (platform + `GH secret`)
 - `VITE_VAPID_PUBLIC_KEY` = `VAPID_PUBLIC_KEY` (public half of the VAPID trio)
 - `DISPATCH_SECRET` is the **one** value that must be set **identically** in two stores (`Supabase secret` + `GH secret`)
-- `BACKUP_DATABASE_URL` is one secret used by two jobs (backup reads, deploy's migrate writes)
+- `BACKUP_DATABASE_URL` is one secret used by three jobs (backup and cron-health read, deploy's migrate writes)
 
 ### The true secrets (rotate immediately if exposed)
 `ANTHROPIC_API_KEY` · `SUPABASE_SERVICE_ROLE_KEY` · `VAPID_PRIVATE_KEY` · `DISPATCH_SECRET` ·
@@ -181,10 +181,17 @@ Down path for any job: `select cron.unschedule('<job name>');`.
 | `17 8 * * *` daily | `keepalive.yml` | One REST ping so the free Supabase project never pauses (401/403 = healthy) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |
 | `0 9 * * *` daily | `backup.yml` | Encrypted `pg_dump` of `public` → AES-256 GPG artifact (90-day retention) | `BACKUP_DATABASE_URL` + `BACKUP_GPG_PASSPHRASE` (secrets) |
 | `0 * * * *` hourly | `notify.yml` | **Redundant backup only** (per its own header): POSTs the same `dispatch-messages` function the pg_cron tick drives. `claim_message` dedupes per (user, day, kind), so the pair can never double-send | `DISPATCH_URL` (var) + `DISPATCH_SECRET` (secret) |
-| `7,27,47 * * * *` every 20 min | `pr-conflict-monitor.yml` | The repo's most frequent scheduled job. Labels a newly conflicted PR and pages a person at once (`--max-fix-requests 0` — nothing here answers a fix request), escalates one that stays conflicted, and clears stale labels | `PR_CONFLICT_PAGE_TO` (var, optional) |
+| `7,27,47 * * * *` every 20 min | `pr-conflict-monitor.yml` | Labels a newly conflicted PR and pages a person at once (`--max-fix-requests 0` — nothing here answers a fix request), escalates one that stays conflicted, and clears stale labels | `PR_CONFLICT_PAGE_TO` (var, optional) |
+| `7,22,37,52 * * * *` | `frontend-uptime.yml` ("App uptime check") | Asks the page **and** the back end whether people can use the app. One issue when it is down, one comment when it is back (`scripts/check-app-up.mjs`) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |
+| `*/15 * * * *` | `cron-health.yml` ("Cron health check") | Opens an issue when the pg_cron jobs or their calls fail (not while the back end is down), and warns when the database reaches 70, 90 and 100 percent of the free plan's 500 MB | `BACKUP_DATABASE_URL` (secret) |
 
-Every scheduled job **preflight-skips green** until its config is set (an unconfigured repo is never
-red). Scheduled workflows run only from `main`.
+GitHub starts the last two only when it has room: in December 2026 that was 1 to 6 times a day, not every
+15 minutes. So they find trouble after some hours, now and then only the next day. Only a service outside
+GitHub can promise more.
+
+A scheduled job **preflight-skips green** until its config is set, except these two: a check that can't
+look goes red, because green would read as "all is well" (`pipeline-failure-alert.yml` reports it).
+Scheduled workflows run only from `main`.
 
 ### 4b. Event-driven pipelines
 | Workflow | Trigger | Does |
@@ -227,7 +234,7 @@ renamed file is scanned too.
 | Service | Can it bill you? | Guardrail |
 |---|---|---|
 | **Anthropic** | **Yes — the only one** | In-app **$20/mo global kill-switch** + **$10/mo per-user** sub-cap + per-call clamp + rate limits (`_shared/guardrails.ts`). Console email alerts at $10/$15 are the backstop |
-| Supabase | No (Free pauses/read-only at limits) | keep-alive cron prevents the ~7-day inactivity pause |
+| Supabase | No (over a Free limit it refuses every request with HTTP 402) | keep-alive cron prevents the ~7-day inactivity pause; `cron-health.yml` warns before the 500 MB database limit |
 | Vercel | No (Hobby pauses at limits) | confirm default usage emails are on |
 | GitHub / npm / JSR / Docker / Web Push | No | free tiers / no account |
 

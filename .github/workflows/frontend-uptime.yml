@@ -1,90 +1,58 @@
-name: Frontend uptime check
+name: App uptime check
 
-# The 2026-07-13 incident surfaced as a broken FRONTEND feature (schema skew) while the backend
-# "Deploy (prod)" was green — and the frontend deploys via Vercel entirely OUTSIDE deploy.yml, so no
-# existing workflow watches it. This synthetic check curls the prod site every ~15 min and, if it is
-# unreachable or not serving the app shell, opens/updates a GitHub issue (assigning + @mentioning the
-# owner, same as the other monitors). Catches: hard-down, provider error page, DNS/domain break,
-# deleted project, Vercel outage.
+# Can people use the app right now? Each run asks the page (Vercel) AND the back end (Supabase). When the
+# app goes down it opens one GitHub issue (assigning + @mentioning the owner, same as the other monitors),
+# and when it works again it says so there and closes it. What counts as down, every word of the messages
+# and the tests live in scripts/check-app-up.mjs.
+#
+# Why both parts: Vercel deploys the page entirely OUTSIDE deploy.yml, so no other workflow watches it (the
+# 2026-07-13 incident). And in December 2026 the back end refused everybody for 17 days while the page
+# still loaded, and a check of the page alone stayed green.
+#
+# HOW OFTEN: the schedule asks for every 15 minutes, but GitHub starts it when it has room. In December
+# 2026 that was 1 to 6 times a day, once with 25 hours in between. So this finds an outage after some hours,
+# and now and then only the next day. No setting here can promise "at least once an hour"; only a service
+# outside GitHub can.
+#
+# A red run means "could not tell": a setting is missing, the runner has no network, or the answer proves
+# nothing. pipeline-failure-alert.yml reports that. A run that finds the app down stays green.
 #
 # What it does NOT catch: a STALE-but-serving build (a failed Vercel BUILD keeps the last good deploy
 # live, still HTTP 200). For that, enable Vercel's own deploy-failure notifications (Vercel → Project →
 # Settings → Notifications); and schema skew (frontend ahead of a failed migration) is covered by the
-# now-loud migrate failure in deploy.yml + deploy-failure-alert.yml. Between the three, the frontend
-# failure surface is covered.
+# now-loud migrate failure in deploy.yml + deploy-failure-alert.yml.
 
 on:
   schedule:
-    - cron: '7,22,37,52 * * * *' # ~every 15 min, off the top of the hour to dodge Actions load
+    - cron: '7,22,37,52 * * * *' # off the top of the hour to dodge Actions load
   workflow_dispatch:
 
 permissions:
   contents: read
   issues: write
 
+# One run at a time, so that two can't open two issues for one outage.
+concurrency: app-uptime
+
 jobs:
   uptime:
-    name: Prod frontend reachable
+    name: Page and back end answer
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Curl the prod site
-        id: check
-        env:
-          # The prod origin (docs/INVENTORY.md). Public URL, so it's inlined rather than a secret.
-          PROD_URL: https://todoclaw-psi.vercel.app
-        run: |
-          # Two failure classes: transport (non-200 / no response) and content (200 but not the app
-          # shell — a provider error/placeholder page). Retry a few times so a single blip doesn't
-          # page; only a sustained failure opens an issue. `<title>TodoClaw</title>` is the shell marker.
-          code=""
-          ok=false
-          for attempt in 1 2 3; do
-            resp=$(curl -sS --max-time 20 -w '\n%{http_code}' "$PROD_URL" || true)
-            code=$(printf '%s' "$resp" | tail -n1)
-            html=$(printf '%s' "$resp" | sed '$d')
-            if [ "$code" = "200" ] && printf '%s' "$html" | grep -q '<title>TodoClaw</title>'; then
-              ok=true
-              break
-            fi
-            echo "attempt $attempt: HTTP ${code:-none}, app-shell marker missing"
-            sleep 10
-          done
-          if [ "$ok" = true ]; then
-            echo "prod frontend OK (HTTP 200 + app shell)"
-            echo "down=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::prod frontend check failed (last HTTP ${code:-none})"
-            echo "down=true" >> "$GITHUB_OUTPUT"
-            echo "last_code=${code:-none}" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Open/update an outage issue
-        if: steps.check.outputs.down == 'true'
+      # Three looks, two minutes apart. The step has its own time limit, because a step past its limit fails,
+      # but a job past its limit counts as cancelled, and pipeline-failure-alert.yml does not report that.
+      - name: Look, and tell the owner what is new
+        timeout-minutes: 12
         uses: actions/github-script@v9
         env:
-          PROD_URL: https://todoclaw-psi.vercel.app
-          LAST_CODE: ${{ steps.check.outputs.last_code }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         with:
           script: |
-            const owner = context.repo.owner
-            const repo = context.repo.repo
-            const title = '🚨 Production frontend is unreachable'
-            const body = [
-              `The synthetic uptime check could not load ${process.env.PROD_URL} (last HTTP \`${process.env.LAST_CODE || 'no response'}\`; app-shell marker missing).`,
-              '',
-              'The frontend is served by Vercel, OUTSIDE the Deploy (prod) workflow, so this is the only automated detector for it. Check the Vercel dashboard (latest deployment + build logs) and load the site directly.',
-              '',
-              // @mention + assign so this reaches the owner even under a "Participating and @mentions"
-              // watch (see deploy-failure-alert.yml). Repeated on every comment so a sustained outage
-              // keeps nudging.
-              `cc @${owner} — the app is down for users.`,
-            ].join('\n')
-            const open = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 })
-            const existing = open.data.find((i) => i.title === title && !i.pull_request)
-            if (existing) {
-              await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body })
-              core.info(`Updated #${existing.number}`)
-            } else {
-              const created = await github.rest.issues.create({ owner, repo, title, body, assignees: [owner] })
-              core.info(`Opened #${created.data.number}`)
-            }
+            const { checkApp } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/check-app-up.mjs`)
+            await checkApp({ github, context, core, env: process.env })

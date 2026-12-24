@@ -46,6 +46,11 @@ on:
       # means it could not read GitHub, GitHub refused a merge the gate passed, or it merged
       # and then could not start CI on main (ADR 2026-12-23).
       - 'Dependabot merge'
+      # The two checks that watch the live app (scripts/check-app-up.mjs). Red means that they
+      # could not look or could not tell, so until that is fixed nobody watches the app. When it is
+      # down, or its database fills up, they stay green and open their own issue.
+      - 'App uptime check'
+      - 'Cron health check'
     types: [completed]
 
 permissions:
@@ -89,6 +94,15 @@ jobs:
               `cc @${owner} — this pipeline is broken on main until resolved.`,
             ].join('\n')
             const open = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 })
+            // Todoclaw's own rule: while the back end is down, the app's own issue says so once
+            // (scripts/check-app-up.mjs). A database that gives the cron check no answer then is no news.
+            const alarm = (i) =>
+              i.user?.login === 'github-actions[bot]' &&
+              /<!-- alarm:app (?!.*("over"|\["page"\]))/.test(i.body || '')
+            if (run.name === 'Cron health check' && open.data.some(alarm)) {
+              core.info('The app is down, and its own issue says so.')
+              return
+            }
             const existing = open.data.find((i) => i.title === title && !i.pull_request)
             if (existing) {
               await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body })
