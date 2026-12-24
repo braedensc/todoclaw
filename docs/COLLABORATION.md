@@ -326,7 +326,10 @@ mirroring the security model in `CLAUDE.md`:
      TLS. There, checking before a follow-up push is a manual step again.
    - Blocks `gh pr merge` outright, including `--auto` — **merging is Braeden's
      action only.** Claude opens a PR and stops there. (`--disable-auto` is
-     exempted, since it only undoes an auto-merge, never causes one.)
+     exempted, since it only undoes an auto-merge, never causes one.) One kind
+     of pull request merges without him, and without Claude: a green Dependabot
+     update for npm, merged by `dependabot-merge.yml` after its gate passes
+     (ADR 2026-12-23).
    - Blocks `gh pr review --approve` in every spelling that yields an APPROVE
      event — flag, shorthand cluster (`-ab`), the bare interactive form, the
      REST/GraphQL endpoints, and a hand-rolled `curl` at `api.github.com`.
