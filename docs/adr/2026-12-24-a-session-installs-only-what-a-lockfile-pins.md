@@ -118,3 +118,12 @@ allowlist.
   guards still read a command with regular expressions.
 - The battery's counts, and what was broken on purpose to test them, are in
   `.claude/hooks/README.md` (v7).
+
+**Update (2026-12-24) — every tool that carries a command, not only Bash.** TOD-203 ported the
+kit's KIT-984. Every shell rule of this hook, this one included, now reads the command a call
+carries, whichever tool carries it: Bash, `Monitor`, the desktop app's terminal, or a shell
+tool nobody has heard of. So difference 1 is gone, and so is the first of the *Limits*, but for
+a command that a tool holds where the hook does not look for one (`.claude/hooks/README.md`, v8,
+says where). The two battery cases that pinned the gap are refusals now. `npx <tool>` is judged
+in the folder the call names for its shell, else in the payload's `cwd`. A terminal tab that is
+open already names none, so there the session's folder is judged.

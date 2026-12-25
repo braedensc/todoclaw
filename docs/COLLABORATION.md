@@ -329,7 +329,11 @@ mirroring the security model in `CLAUDE.md`:
      TLS. There, checking before a follow-up push is a manual step again.
    - Blocks `gh pr merge` outright, including `--auto` — **merging is Braeden's
      action only.** Claude opens a PR and stops there. (`--disable-auto` is
-     exempted, since it only undoes an auto-merge, never causes one.) One kind
+     exempted, since it only undoes an auto-merge, never causes one.) The same
+     merge sent straight to GitHub's API is blocked too (TOD-203): a write to
+     `/pulls/<n>/merge` from `gh api`, `curl` or `wget`, and the GraphQL
+     mutations that merge, switch on auto-merge or queue a merge. Reading a PR,
+     its checks and its merge state through the API stays allowed. One kind
      of pull request merges without him, and without Claude: a green Dependabot
      update for npm, merged by `dependabot-merge.yml` after its gate passes
      (ADR 2026-12-23).
@@ -349,6 +353,25 @@ mirroring the security model in `CLAUDE.md`:
      `agent:*`/`blocked:*`/`provenance:*` sets are dispatcher-owned
      (`docs/PIPELINE-CONTRACT.md` §6). Reading labels, and labelling with
      anything outside the protected set, are untouched.
+   - Blocks **the same three by a connected tool** (TOD-203): merging a PR, turning
+     on auto-merge, queueing a merge, approving, or setting a protected label with
+     a tracker's, a code host's or the desktop app's own tool. Linear's
+     `MergePullRequest`, GitHub's `merge_pull_request` and the app's
+     `set_auto_merge` each do it with no command to read. No tool is listed by
+     name, because its server can rename it: the hook reads the words of the name,
+     and then the input, and asks what is *done* to a pull request. Reads, asking
+     for a review, a review that comments or asks for changes, merging two issue
+     labels, and turning auto-merge **off** stay allowed. A review whose decision
+     the hook cannot read is refused, and so is a PR's label given only by its ID.
+   - **Every rule here that reads a Bash command reads it from any tool that
+     carries one** (TOD-203): Monitor, the desktop app's terminal, or a shell tool
+     nobody has heard of. A command only written down, on a page or in a helper's
+     answer, is not one. What the hook cannot see is listed in
+     `.claude/hooks/README.md` under v8.
+   - **A call it cannot judge in 7 seconds is refused** (TOD-203): past the 10 that
+     the settings give it, Claude Code would run the tool unjudged. So is a command
+     with a line of more than 20,000 characters. Put the long text in a file, and
+     name the file.
    - **Config anchor** — blocks writing a protected git ref (`git update-ref`,
      `git replace`, `git branch -f main`, a fetch refspec landing on
      `origin/main`), repointing `origin`, or mutating `.git/**`. Several guards
@@ -374,8 +397,8 @@ mirroring the security model in `CLAUDE.md`:
      people's code as Braeden's account, so which code arrives is his decision,
      like a merge: the block says to print the command for him. A grep, an echo
      or a commit message that only names an install passes. Ported from the kit
-     (its PR #679); here it reads the **Bash tool only**, since this hook has no
-     rule that reads a command another tool carries. Advisory: a tool named by a
+     (its PR #679). Like every rule here that reads a command, it reads it from
+     any tool that carries one (TOD-203). Advisory: a tool named by a
      variable, an install inside a script, a tool the hook's table does not list,
      and a lockfile entry written by hand get through. What holds is review of
      the lockfile diff, CI's own clean install, `ignore-scripts` and, for a
@@ -383,7 +406,9 @@ mirroring the security model in `CLAUDE.md`:
    - **Pipeline guards (since 2026-08-25)** — six guards from
      `docs/PIPELINE-CONTRACT.md`, active **only** because this repo has a
      `delivery.json`: `pin-binding`, `ticket-branch`, `scope-fence`,
-     `lifecycle-label`, `self-approval`, `telemetry-required`. See
+     `lifecycle-label`, `self-approval`, `telemetry-required`. They know the
+     tracker's tools by the words of their names, so `CreateIssue` is
+     `create_issue` (TOD-203). See
      "What changes now that the pipeline guards are live" below.
 2. **Claude Code Stop hook** (`.claude/hooks/stop-pr-check.py`) — runs whenever
    Claude tries to end a turn, and blocks (with a reminder) when:
@@ -434,8 +459,8 @@ So in practice: just start working. If you (or Claude) try to edit on `main`, pu
 to an already-merged branch, or wrap up with no PR or red CI, you'll be told to
 fix it first — that's the system doing its job, not an error. Merging itself stays
 entirely yours: the PreToolUse hook only intercepts Claude's own tool calls, so it
-blocks Claude from running `gh pr merge`, but never blocks you from merging via the
-CLI or the GitHub UI.
+blocks Claude from merging, by a command, the API or a connected tool, but never blocks
+you from merging via the CLI or the GitHub UI.
 
 ### What changes now that the pipeline guards are live
 
