@@ -311,7 +311,8 @@ This repo enforces the workflow at four layers so you don't have to remember it 
 mirroring the security model in `CLAUDE.md`:
 
 1. **Claude Code PreToolUse hook** (`.claude/hooks/pre-tool-use.py`) — runs before
-   every tool call, model **cannot** bypass it:
+   every tool call, model **cannot** bypass it. It judges the checkout the session was
+   started in, a desktop-app worktree included (since 2026-12-25):
    - Blocks `Edit`/`Write`/`git commit` while on `main`/`master`, forcing a new
      task onto a branch before it starts. `CLAUDE.md` also tells Claude to
      branch *proactively* before it ever hits this block.
@@ -319,6 +320,11 @@ mirroring the security model in `CLAUDE.md`:
      `<type>/<short-kebab-desc>` — catches a new worktree session that starts
      work without renaming its auto-generated `claude/<random-codename>` branch
      (this landed unrenamed in a real PR, #55, before this guard existed).
+   - Blocks a `git commit` that **lands in another checkout** of this repo that is on
+     `main` or on a badly named branch: after a `cd` or `pushd`, by `git -C <dir>`, or
+     from a terminal opened there. The bullets above read the session's own branch,
+     which says nothing about that one. A folder the line does not write out (a
+     variable, `$(…)`) is not judged.
    - Blocks `git commit`/`git push` on a branch whose PR is already **merged**
      (checks `gh pr view <branch> --json state`) — a branch pushed after its PR
      merges is silently stranded, since GitHub stops syncing that PR's head and

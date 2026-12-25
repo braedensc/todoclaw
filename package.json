@@ -36,6 +36,7 @@
     "test:union": "python3 scripts/check_pr_union.py --selftest",
     "test:scratch-run": "python3 scripts/scratch_run.py --selftest",
     "test:hooks-path": "python3 scripts/pin_hooks_path.py --selftest",
+    "test:battery-leaks": "python3 scripts/check_battery_leaks.py --selftest",
     "device-lab": "playwright test --config playwright.device-lab.config.ts",
     "seed:demo": "tsx scripts/demo-seed/import.ts",
     "eval": "cd evals && deno task eval --",
@@ -51,6 +52,7 @@
     "check:edge-fetch": "node scripts/check-edge-fetch.mjs",
     "check:schemas": "python3 scripts/check_schemas.py",
     "check:delivery": "python3 scripts/check_delivery_config.py",
+    "check:temp-leaks": "python3 scripts/check_battery_leaks.py",
     "prepare": "husky && (python3 scripts/pin_hooks_path.py || echo 'WARNING: could not pin core.hooksPath; a worktree made later may run no pre-commit hook (KIT-420)' >&2)"
   },
   "lint-staged": {

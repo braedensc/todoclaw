@@ -127,3 +127,10 @@ a command that a tool holds where the hook does not look for one (`.claude/hooks
 says where). The two battery cases that pinned the gap are refusals now. `npx <tool>` is judged
 in the folder the call names for its shell, else in the payload's `cwd`. A terminal tab that is
 open already names none, so there the session's folder is judged.
+
+**Update (2026-12-25) — the same guard as the kit's.** The kit took over the local-prefix rule
+(its PR #684), so difference 2 is gone too. This hook took over the kit's longer table of
+wrappers (its PR #683), so `timeout 300 npm install x` and `find . -exec npm install x \;` are
+blocked. What still gets past: a wrapper the table does not list, and an install inside a
+string another command runs (`flock`, `env -S`, `watch`, `ssh`). The lexer has a second reader
+now, the guard on which checkout a commit lands in.
