@@ -11,7 +11,10 @@ security checks below therefore run inside a fail-CLOSED boundary (`_dispatch`):
 if a crafted `tool_input` makes a matcher throw, we block instead of allowing.
 The workflow guards (branch / merged-PR / cross-worktree) each already swallow
 their own git/gh/network errors and return a safe default, so they never reach
-that boundary and intentionally stay fail-open.
+that boundary and intentionally stay fail-open. A hook that runs out of time is
+Claude Code's non-blocking error too, so the hook keeps a deadline of its own below
+the settings timeout and refuses the call when it hits it (HOOK_DEADLINE_SECONDS,
+KIT-684).
 
 PIPELINE GUARDS (added 2026-08-25, docs/PIPELINE-CONTRACT.md §2/§3/§5)
 The six pipeline-scoped guards at the bottom of this file are OPTIONAL by
@@ -31,10 +34,89 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import datetime, timezone
+
+
+# ── The hook's own deadline (KIT-684) ─────────────────────────────────────────
+# Ported from claude-project-kit (TOD-203, 2026-12-24).
+#
+# Claude Code gives this hook the `timeout` seconds in .claude/settings.json and, when
+# they run out, treats it as a NON-blocking error: the tool call goes ahead unjudged.
+# One slow git (a locked repository, a stuck network mount) would switch every guard
+# off for that call. Every git and gh call here has its own timeout, but they add up,
+# so the hook keeps a deadline of its own, below the settings timeout, and refuses the
+# call when it hits it. The timer raises a BaseException, so no guard's `except
+# Exception` can swallow it and carry on, and the subprocess it interrupts is killed on
+# the way out. A second, short timer is the backstop: should that unwinding not finish,
+# or should the deadline land before the entry point can catch it, the process writes
+# the reason and exits 2 at once. The battery checks the two together stay under the
+# settings timeout.
+HOOK_DEADLINE_SECONDS = 7
+HOOK_DEADLINE_GRACE_SECONDS = 1
+HOOK_DEADLINE_HELP = (
+    "the hook ran out of time. It judges every tool call within its own deadline of "
+    "{seconds} seconds, under the timeout its wiring in .claude/settings.json allows, "
+    "and a call it could not judge in time is refused, never let through (KIT-684). "
+    "Usually a git call is stuck: a locked repository or a slow mount. Retry; if it "
+    "keeps happening, find what is slow."
+).format(seconds=HOOK_DEADLINE_SECONDS)
+
+
+class _HookDeadline(BaseException):
+    """The deadline's timer fired. A BaseException, so no `except Exception` stops it."""
+
+
+_DEADLINE_CATCHABLE = False      # True once the entry point can catch _HookDeadline
+
+
+def _deadline_hard_stop(_signum=None, _frame=None):
+    try:
+        os.write(2, ("[Security Hook] BLOCKED: %s\n" % HOOK_DEADLINE_HELP).encode("utf-8"))
+    finally:
+        os._exit(2)
+
+
+def _deadline_hit(_signum, _frame):
+    if not _DEADLINE_CATCHABLE:
+        _deadline_hard_stop()
+    signal.signal(signal.SIGALRM, _deadline_hard_stop)
+    signal.setitimer(signal.ITIMER_REAL, HOOK_DEADLINE_GRACE_SECONDS)
+    raise _HookDeadline()
+
+
+def _deadline_disarm():
+    """The call was judged in time: nothing is left for the timer to stop."""
+    if hasattr(signal, "setitimer"):
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+if hasattr(signal, "setitimer"):             # POSIX; there is no SIGALRM on Windows
+    signal.signal(signal.SIGALRM, _deadline_hit)
+    signal.setitimer(signal.ITIMER_REAL, HOOK_DEADLINE_SECONDS)
+
+
+# Not the kit's (TOD-203). On Python 3.9 a search of a long line does not stop for the timer,
+# so there a padded command held the deadline itself up, for over 30 seconds. What the
+# patterns below cost goes with the square of a line's length. So the squares of a command's
+# lines are added up, and one that comes to more than a single line of LONGEST_LINE
+# characters is refused before any pattern reads it. The longest in 240,000 real calls came
+# to 5,243.
+LONGEST_LINE = 20000
+LONGEST_LINE_HELP = (
+    "🔒 This call carries a command with a line too long for the hook to judge in time, so it "
+    "is refused, never let through unjudged. Put the long text in a file with the Write tool, "
+    "and name the file in the command."
+)
+
+
+def _line_cost(text) -> int:
+    """What a search of this text can cost: the squares of its lines' lengths, added up."""
+    return sum(len(line) ** 2 for line in text.split("\n"))
 
 
 def block(reason: str) -> None:
@@ -503,6 +585,689 @@ def _self_approval_in(cmd: str):
     return None
 
 
+# ── Never-merge guard, API half: a merge is a merge by any route (KIT-897) ───────
+# Ported from claude-project-kit, KIT-897 (TOD-203, 2026-12-24), where it has been since
+# 2026-11-18. The never-merge guard (in the Bash guards below) matches the `gh pr
+# merge` subcommand, and the merge it refuses was one API call away: `gh api -X PUT
+# repos/o/r/pulls/7/merge`, the GraphQL `mergePullRequest` mutation, or `curl` at the
+# same endpoint. A session holding a token that can push can merge a green pull request
+# that way, because branch protection decides WHAT may merge (the required checks), not
+# WHO merges it. The self-approval guard above covers the same routes for a review, and
+# this half follows its shapes.
+#
+# Refused: a write to `/pulls/<n>/merge` (the merge is a PUT there, and no other write
+# has a use), and a GraphQL mutation that merges a pull request (`mergePullRequest`),
+# switches on its auto-merge (`enablePullRequestAutoMerge`) or queues it to merge
+# (`enqueuePullRequest`, what `gh pr merge` sends on a merge-queue branch). Allowed:
+# every READ (a GET of the PR, of its checks or of the merge endpoint itself, which is
+# GitHub's "has this merged?" check, and any GraphQL query) and
+# `disablePullRequestAutoMerge`, which only undoes an auto-merge, as
+# `gh pr merge --disable-auto` does.
+#
+# Matched against the WHOLE command, like the self-approval guard's API arm:
+# api.github.com is on the egress allowlist, so nothing else stops a hand-rolled `curl`.
+# A method this hook cannot read on the merge endpoint (`-X "$M"`) fails CLOSED, as a
+# review whose event hides in a file does. The GraphQL arm wants the `mutation` keyword
+# beside the name, which every mutation document carries, so a grep for the name stays
+# free.
+#
+# Scope, as plainly as the guards above state it: a first line over command SHAPES. A
+# respelt path or mutation name, a mangled method flag (it reads as a GET, and a GET must
+# stay allowed) or a query held in a file gets past it. The durable half would be a rule
+# in repository settings on WHO may update `main`.
+_PR_MERGE_PATH_RE = re.compile(r"/pulls/[^/\s'\"]+/merge\b")
+# A method flag in every spelling gh, curl and wget parse: `-X PUT`, `-XPUT`, `-X=PUT`, a
+# short-flag cluster ending in X (`-sX PUT`, `-iXPUT`), `--method PUT`, `--method=PUT` and
+# `--request PUT`. Group 1 is the method as written, quotes aside.
+_HTTP_METHOD_RE = re.compile(
+    r"(?<![\w-])(?:-[A-Za-z]*X\s*=?|--(?:method|request)(?:\s*=|\s))\s*['\"]?([^\s'\";&|)]*)")
+_HTTP_WRITE_METHODS = ("PUT", "POST", "PATCH", "DELETE")
+_HTTP_READ_METHODS = ("GET", "HEAD")
+# curl's -T/--upload-file sends a PUT with no method flag at all, clustered or not. Read
+# only inside a curl command: wget's -T is a timeout.
+_CURL_RE = re.compile(r"\bcurl\b([^#\n;&|]*)")
+_CURL_UPLOAD_RE = re.compile(r"(?<![\w-])(?:-[A-Za-z]*T|--upload-file(?![\w-]))")
+_GRAPHQL_MERGE_RE = re.compile(
+    r"(?<![\w-])(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)(?![\w-])")
+_GRAPHQL_MUTATION_RE = re.compile(r"(?<![\w-])mutation(?![\w-])")
+
+API_MERGE_HELP = (
+    "🔒 This merges a pull request through the API, and merging PRs is the human's action "
+    "only, by `gh pr merge` or by any other route. {why} Do not reach for another tool or "
+    "a shell workaround. Open the PR (`gh pr create`) and stop there; if it should merge, "
+    "print the command for the human to run themselves:\n"
+    "  gh pr merge <number> --squash\n"
+    "(Reading a PR, its checks and its merge state through the API stays allowed, and so "
+    "does `disablePullRequestAutoMerge`, which only undoes an auto-merge.)"
+)
+_API_MERGE_WHY = {
+    "rest": "A write to `/pulls/<n>/merge` is the merge itself, whichever client sends it.",
+    "opaque": ("This writes to `/pulls/<n>/merge` with a method this hook cannot read, so "
+               "it fails closed. A read names no method, or GET."),
+    "graphql": ("`mergePullRequest` merges the PR, `enablePullRequestAutoMerge` switches on "
+                "its auto-merge and `enqueuePullRequest` queues it to merge: each one means "
+                "the agent caused the merge."),
+}
+
+
+def _api_merge_in(cmd: str):
+    """Why this command would merge a pull request through the API, else None.
+
+    Read paths never match: a GET of a PR, of its checks or of its merge endpoint, a
+    GraphQL query, and `disablePullRequestAutoMerge` all stay frictionless. It runs on the
+    prose-stripped command, so a mutation merely NAMED in a quoted PR body is not one sent
+    to the API."""
+    if _GRAPHQL_MERGE_RE.search(cmd) and _GRAPHQL_MUTATION_RE.search(cmd):
+        return "graphql"
+    if not _PR_MERGE_PATH_RE.search(cmd):
+        return None
+    for m in _HTTP_METHOD_RE.finditer(cmd):
+        method = m.group(1).upper()
+        if method in _HTTP_WRITE_METHODS:
+            return "rest"
+        if method not in _HTTP_READ_METHODS:
+            return "opaque"
+    for m in _CURL_RE.finditer(cmd):
+        if _PR_MERGE_PATH_RE.search(m.group(1)) and _CURL_UPLOAD_RE.search(m.group(1)):
+            return "rest"
+    return None
+
+
+# ── The words of a tool's name (KIT-984) ─────────────────────────────────────────
+# This part and the two after it are ported from claude-project-kit (TOD-203, 2026-12-24).
+#
+# A connected tool's name is its server's to choose, and to change. Linear's `merge_diff`
+# became `MergePullRequest` one day, and every fence that named the old one stopped
+# matching without a sound. So the rules below compare no whole name. `MergePullRequest`,
+# `merge_pull_request`, `merge-pull-request` and `MERGE_PULL_REQUEST` all come down to the
+# same words, once, here. No rule needs the server's part: an app calls the same server
+# `Linear` in one session and an opaque UUID in the next.
+_NAME_WORD_RE = re.compile(r"[A-Z]{2,}s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def _tool_leaf(tool):
+    """A tool's own name, without the `mcp__<server>__` an app puts in front of it."""
+    m = _MCP_NAME_RE.match(tool or "")
+    return m.group("tool") if m else (tool or "")
+
+
+def _words(name):
+    """The words of a name, lower-cased, however the name joins them."""
+    return [w.lower() for w in _NAME_WORD_RE.findall(name)]
+
+
+# The words that tell what a name does. The first of them to appear decides, so
+# `get_pull_request_merge_status` reads and `disable_auto_merge` undoes, whatever else each
+# goes on to mention.
+_READ_WORDS = frozenset(
+    "get list search read fetch describe extract resolve retrieve query aggregate find view "
+    "show count".split())
+_WRITE_WORDS = frozenset(
+    "create add new update set save upsert edit change submit post send give grant put write "
+    "make mark record enable turn toggle close reopen move assign archive apply".split())
+_UNDO_WORDS = frozenset(
+    "disable remove dequeue cancel unapprove dismiss delete revoke withdraw undo revert abort "
+    "stop unset reset not hide unhide unresolve".split())
+_ACT_WORDS = frozenset(
+    "merge automerge autocomplete mergequeue enqueue approve accept complete land".split())
+_JOINING_WORDS = frozenset({"and", "or", "then"})       # each starts a clause of its own
+
+
+def _clauses(words):
+    """`check_and_merge_pull_request` checks, and then it merges: each part by itself."""
+    clause = []
+    for word in words:
+        if word in _JOINING_WORDS:
+            yield clause
+            clause = []
+        else:
+            clause.append(word)
+    yield clause
+
+
+def _only_reads(words, reading=_READ_WORDS):
+    """The name looks and changes nothing: in every clause that says what it does, the first
+    word to say so is one of `reading`. `get_or_create_issue` creates."""
+    telling = reading | _WRITE_WORDS | _UNDO_WORDS | _ACT_WORDS
+    firsts = [next((w for w in clause if w in telling), "") for clause in _clauses(words)]
+    return any(firsts) and all(w in reading for w in firsts if w)
+
+
+# What a call WRITES, or links to: a page's record, a document's block, a sheet's cells, a
+# report. It is full of links to pull requests, of what somebody advises about them, and of
+# commands for a person to run, and none of that is an order to the tool. So no rule below reads
+# an order there, a verb or a command.
+_WRITTEN_KEYS = frozenset(
+    "data payload value values content fields blocks doc document documents record records row "
+    "rows cell cells properties attributes props series dataset datasets entry entries card cards "
+    "report reports result results answer answers output metadata context links attachments "
+    "references body text description message comment comments note notes".split())
+
+
+def _is_written(name):
+    """A field, by the words of its name, that holds what is written: `data`, `row_data`. One
+    named for a pull request is that, whatever else it is called."""
+    return bool(name) and name[-1] in _WRITTEN_KEYS and "pr" not in name
+
+
+# ── Which calls carry a shell command, and what it says (KIT-984) ────────────────
+# Every shell rule in this file used to ask whether the tool was called "Bash", in five
+# places. Monitor runs its `command` in the same shell, and the desktop app's terminal types
+# one into the person's own login shell, outside any sandbox: neither was asked anything. So
+# the question is what a call CARRIES. It is asked once, here, and every rule is handed the
+# same text.
+#
+# _SHELL_TOOLS are the tools known to run a shell, by the last part of their name, each with
+# the field it takes a starting folder in. Bash and Monitor take none, so a `cwd` sent to one
+# of them moves nothing here either. A shell runs whatever is in `command`, so one that is
+# not text fails closed. Any other tool is read for a field that holds a command, however
+# deep: `command` or `cmd`, a program beside its `args`, an argument list, a list of lines. A
+# file editor whose `command` is `view` is read too, and says nothing any rule minds.
+#
+# A command that is only written down runs nothing: the one a page keeps for a person to run,
+# or a helper's report of the steps it found. _ANSWER_TOOLS is the app's own tool that hands
+# such a report back to the session that asked for it, by its whole name, which no connected
+# tool can have.
+#
+# Not seen, and the docs say so: a command held in a field with another name (`script`,
+# `code`, `input`, `text`) or among what is written (`data`, `payload`), or typed into a
+# program that is already running.
+_SHELL_TOOLS = {"Bash": (), "Monitor": (), "run_in_terminal": ("cwd",)}
+_ANSWER_TOOLS = frozenset({"StructuredOutput"})
+_COMMAND_KEY_RE = re.compile(r"(?:command|cmd)(?:line)?s?$|^argv$")
+_PROGRAM_KEYS = frozenset({"program", "executable"})
+_ARGS_KEYS = frozenset({"args", "arguments"})
+_FOLDER_KEYS = frozenset({"cwd", "workdir", "workingdir", "workingdirectory", "directory"})
+
+SHELL_NOT_TEXT_HELP = (
+    "🔒 `{tool}` runs a shell and its `command` is not text, so none of the rules that read a "
+    "command can read this one. It fails closed. Send the whole command as one string."
+)
+
+
+def _flat(key):
+    """A field's name with its case and its joints gone: `working_directory`, `workingDirectory`."""
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def _argv_line(items):
+    return " ".join(shlex.quote(str(v)) for v in items if isinstance(v, (str, int, float)))
+
+
+def _carried_command(inp):
+    """Every command line an input holds, one to a line, or None when it holds none, bar what
+    is only written down. A loop, not a recursion, so depth costs time and never the stack."""
+    lines, todo, cost = [], [inp], 0
+    for node in todo:                                   # it grows as it is read
+        if isinstance(node, list):
+            todo.extend(node)
+        if not isinstance(node, dict):
+            continue
+        todo.extend(v for k, v in node.items() if not _is_written(_words(str(k))))
+        args = next((v for k, v in node.items() if _flat(k) in _ARGS_KEYS), None)
+        args = _argv_line(args) if isinstance(args, list) else args if isinstance(args, str) else ""
+        for key, value in node.items():
+            key = _flat(key)
+            if not (_COMMAND_KEY_RE.search(key) or key in _PROGRAM_KEYS):
+                continue
+            if isinstance(value, str):
+                lines.append((value + " " + args).rstrip())
+                cost += _line_cost(lines[-1])
+                if cost > LONGEST_LINE ** 2:            # `args` beside each of many commands
+                    block(LONGEST_LINE_HELP)            # would come to gigabytes (TOD-203)
+            elif isinstance(value, list) and key.endswith("s"):
+                lines.extend(v if isinstance(v, str) else _argv_line(v)
+                             for v in value if isinstance(v, (str, list)))
+            elif isinstance(value, list):
+                lines.append(_argv_line(value))
+    return "\n".join(lines) if lines else None
+
+
+def _shell_call(tool, inp, session_dir):
+    """(command, folder) for a call that carries a shell command, else (None, None).
+
+    `folder` is where the call says its shell starts, for the install guard, which judges
+    `npx <tool>` by its folder: the app's terminal has a `cwd` of its own. None is the
+    session's own folder, and so is a `cwd` that names no folder that is there."""
+    name = _tool_leaf(tool).rsplit("__", 1)[-1]
+    folder_keys = _SHELL_TOOLS.get(name, _FOLDER_KEYS)
+    if tool in _ANSWER_TOOLS:
+        return None, None
+    if name in _SHELL_TOOLS:
+        command = inp.get("command")
+        if command is None:                             # Monitor on a web socket runs none
+            command = ""
+        if not isinstance(command, str):
+            block(SHELL_NOT_TEXT_HELP.format(tool=name))
+    else:
+        command = _carried_command(inp)
+        if command is None:
+            return None, None
+    said = next((v for k, v in inp.items() if _flat(k) in folder_keys and isinstance(v, str)
+                 and v), None) if isinstance(inp, dict) else None
+    here = session_dir if isinstance(session_dir, str) and os.path.isabs(session_dir) else None
+    folder = _expand_path(said, here) if said else None
+    return command, (folder if folder and os.path.isdir(folder) else None)
+
+
+# ── Connected-tool guard: a merge, an approval or a label by any tool (KIT-984) ───
+# The label, approval and merge guards above read a SHELL command, and a
+# session holds other ways to do each of the three: a code host's or a tracker's own tools,
+# and the desktop app's. Linear's `MergePullRequest` merges a pull request with no shell in
+# sight, its `SubmitPullRequestReview` approves one, GitHub's own server has a tool for each,
+# and the app's `set_auto_merge` turns auto-merge on.
+#
+# So a call is judged by what its name, and then its input, SAY IS DONE to a pull request:
+# merged, set to auto-merge, queued to merge, approved. It is the act that is refused, never
+# the word. Merging two issue labels, listing merged pull requests, reading a merge status,
+# asking for a review and turning auto-merge OFF all pass. A review passes when it plainly
+# only comments or asks for changes, and one whose decision this hook cannot find fails
+# closed: `gh pr review` with no flag is refused for the same reason.
+#
+# A tool named for a pull request is read whole. Any other connected tool is told by its input
+# to do things to things all day, beside links to pull requests: a page's database `merge`s a
+# record, a sheet joins cells. There an order counts only where it is ABOUT a pull request
+# (_placed): the object it stands in, or one around it, points at one and names nothing else to
+# act on, and it is no part of what is written. The app's own tools (no `mcp__`) say in their
+# name what they do, so that is what they are judged by.
+#
+# A protected label is refused on a pull request, and on an issue of a code host (a pull
+# request IS an issue to GitHub's label tools). A label given only by its ID names nothing
+# this hook can read, so there it fails closed too. A TRACKER's ticket is not judged here:
+# with no pipeline its labels are the person's, and with one the pipeline guards own them.
+#
+# Scope, as plainly as the guards above state it: a first line over NAMES, and a name can be
+# anything. What says nothing of the act gets past it: a tool that sends any request to an
+# API, one that runs another tool by name, a browser told to click the button, an automation
+# or another agent told to merge. So does an order that a tool not named for a pull request
+# takes in a sentence, in what it writes (`data`, `payload`), beside something else to act on,
+# or apart from the pull request it is about (.claude/hooks/README.md has the list). The
+# durable half is in repository settings.
+_RUN_TOGETHER_RE = re.compile(
+    r"(pullrequests?|mergerequests?|automerge|autocomplete|mergequeue"
+    r"|(?<=merge)[pm]rs?$|(?<=approve)[pm]rs?$)")
+_ONE_TERM = dict.fromkeys(("prs", "mr", "mrs", "pulls", "pullrequest", "pullrequests",
+                           "mergerequest", "mergerequests"), "pr")
+_ONE_TERM["reviews"] = "review"
+_TWO_TERMS = {
+    ("pull", "request"): "pr", ("pull", "requests"): "pr",
+    ("merge", "request"): "pr", ("merge", "requests"): "pr",
+    ("auto", "merge"): "automerge", ("merge", "when"): "automerge",   # …when checks pass
+    ("auto", "complete"): "autocomplete",                             # Azure DevOps's word
+    ("merge", "queue"): "mergequeue", ("merge", "train"): "mergequeue",  # GitLab's word
+    ("turn", "off"): "disable", ("switch", "off"): "disable",
+    ("for", "review"): "forreview",          # `ready_for_review` asks for one, and gives none
+}
+# A `diff` is a pull request to a tool that merges, approves or submits one.
+_DIFF_AFTER = frozenset({"merge", "land", "accept", "approve", "submit"})
+
+_LOOK_WORDS = _READ_WORDS | frozenset(
+    "check is has can wait watch preview compare verify validate download export".split())
+_ASK_WORDS = frozenset("request rerequest rerun retry run trigger start assign".split())
+# A name that ends in one of these, and writes nothing, is a noun: `merge_queue_status`.
+_STATE_WORDS = frozenset({"status", "state", "info", "entries"})
+# "merge" before one of these is part of a noun: `resolve_merge_conflicts`.
+_MERGE_NOUNS = frozenset("conflict conflicts status state method methods strategy settings "
+                         "options requirements base message title".split())
+_MERGE_SYNONYMS = frozenset({"accept", "complete", "land"})
+_ENDS = frozenset({"", "when", "if", "once", "after", "with", "by", "now", "v", "for", "on"})
+# What an input says was done, or a name says to record, as the act it is.
+_DONE = {"merged": "merge", "completed": "complete", "accepted": "accept", "landed": "land",
+         "approved": "approve", "approves": "approve", "approval": "approve",
+         "approvals": "approve"}
+# The fields that say what to do. The first set is read in any connected tool; the rest only in
+# a tool named for a pull request, or for a review.
+_VERB_KEYS = frozenset({"method", "action", "operation", "op", "command"})
+_DECISION_KEYS = frozenset({"event", "decision", "verdict", "outcome", "vote", "state",
+                            "status", "result", "conclusion"})
+_ACT_KEYS = _VERB_KEYS | _DECISION_KEYS | frozenset({"type"})
+# …but not HOW it would be merged, or how a branch is brought up to date.
+_HOW_WORDS = frozenset({"merge", "update"})
+_SWITCHES = frozenset({"enabled", "automerge"})
+_APPROVE_KEYS = frozenset({"approve", "approved"})
+_NO_APPROVAL_WORDS = frozenset(
+    "comment commented changes reject rejected decline declined dismiss pending not".split())
+# About a review, and not the review itself.
+_ASIDE_WORDS = frozenset("comment comments thread threads reply note notes task tasks finding "
+                         "findings".split())
+_REVIEW_BEGINS = frozenset({"create", "add"})
+_PR_URL_RE = re.compile(r"/(?:pulls?|pull-requests|pullrequest|merge_requests)/[0-9]+")
+_REPO_KEYS = frozenset({"repo", "repository", "repofullname", "repositoryfullname"})
+# Where an order stands says what it is about (_placed). An object under one of these only holds
+# arguments, and is part of the one that holds it:
+_HOLDER_KEYS = frozenset("params parameters arguments args input inputs variables request target "
+                         "targets subject resource ref".split())
+# One of these beside an order is what the order is about, unless it is a pull request itself:
+_OTHER_KEYS = frozenset("path paths ref range ranges key collection document documents record "
+                        "records row rows column columns cell cells table sheet block file "
+                        "files".split())
+_KIND_KEYS = frozenset({"type", "kind", "object", "resource", "entity"})
+# Under a `path` a pull request's address is a whole one: a page may keep `work/pulls/7`.
+_WHOLE_ADDRESS_RE = re.compile(r"[a-z][a-z0-9+.-]*://|[\w-]+\.[\w.-]+/|/|repos/[^/]+/[^/]+/", re.I)
+_ORDER_SWITCHES = frozenset({"merge", "approve", "mergequeue"})
+_LABEL_WORDS = frozenset({"label", "labels"})
+_LABEL_NAME_KEYS = _LABEL_WORDS | frozenset({"name", "names", "add", "remove", "set"})
+
+CONNECTED_MERGE_HELP = (
+    "🔒 `{tool}` {does}, and merging PRs is the human's action only, by a connected tool as "
+    "much as by `gh pr merge`. Do not reach for another tool or a shell workaround. Open the "
+    "PR and stop there; if it should merge, print the command for the human to run "
+    "themselves:\n"
+    "  gh pr merge <number> --squash\n"
+    "(Reading a PR, its checks and its merge state stays allowed. So does turning auto-merge "
+    "OFF, which only undoes it: a tool that disables it, or `enabled: false` on one that "
+    "switches it.)"
+)
+_CONNECTED_MERGE_DOES = {
+    "merge": "merges a pull request",
+    "auto": "turns on auto-merge",
+    "queue": "queues a pull request to merge",
+}
+_CONNECTED_REVIEW_WHY = {
+    "approve": "(A review that only comments, or that asks for changes, is still allowed by "
+               "this tool, and so is asking somebody else for one.)",
+    "unsaid": "(This is a review whose input does not say plainly what it decides, so it "
+              "fails closed. A review that says it only comments, or asks for changes, is "
+              "allowed.)",
+}
+LABEL_BY_ID_HELP = (
+    "🔒 `{tool}` names a label only by its ID, and this hook cannot see which label that is. "
+    "On a pull request some labels are signals only a human or the dispatcher may set "
+    "(`hooks-change`, `agent:*`, `blocked:*`, `provenance:*`), so it fails closed. Give the "
+    "label by name: an unrelated one, such as `bug`, is fine."
+)
+
+
+def _terms(name):
+    """A name's words, with each thing the guard knows made one word: a pull request, a merge
+    request, an `MR` and a diff that is merged are all `pr`."""
+    out = []
+    for word in _words(name):
+        for part in _RUN_TOGETHER_RE.split(word):
+            part = _ONE_TERM.get(part, part)
+            if not part or part in ("a", "an", "the"):
+                continue
+            last = out[-1] if out else ""
+            if part in ("diff", "diffs") and last in _DIFF_AFTER:
+                part = "pr"
+            if (last, part) in _TWO_TERMS:
+                out[-1] = _TWO_TERMS[(last, part)]
+            else:
+                out.append(part)
+    return out
+
+
+def _act_said(words, names_pr, about_pr):
+    """What these words say is done to a pull request: "merge", "auto" (auto-merge on),
+    "queue" (queued to merge), "approve", or "". `names_pr`: they are a pull request tool's.
+    `about_pr`: that, or the input points at one."""
+    for clause in _clauses(words):
+        if clause[-1:] == ["off"]:                      # `set_auto_merge_off`
+            continue
+        wrote = False
+        for i, word in enumerate(clause):
+            after, later = (clause[i + 1:i + 3] + ["", ""])[:2]
+            if word in _UNDO_WORDS or (word in _LOOK_WORDS and not wrote):
+                break
+            wrote = wrote or word in _WRITE_WORDS
+            if wrote and not after:                     # `add_approval`, `mark_as_merged`
+                word = _DONE.get(word, word)
+            ends = (later if after == "pr" else after) in _ENDS
+            if word == "automerge" or (word == "autocomplete" and about_pr and ends):
+                return "auto"
+            if word == "mergequeue" or (word == "enqueue" and about_pr):
+                return "queue"
+            if word == "merge" and about_pr and after not in _MERGE_NOUNS:
+                return "merge"
+            if word in _MERGE_SYNONYMS and names_pr and ends:
+                return "merge"
+            if word == "approve" and about_pr:
+                return "approve"
+    return ""
+
+
+def _says_pr(name, value):
+    """The field says what kind of thing it belongs to: a pull request (`type: PullRequest`)."""
+    return (bool(name) and name[-1] in _KIND_KEYS and isinstance(value, str)
+            and _terms(value) == ["pr"])
+
+
+def _is_pr(name, value):
+    """One field points at a pull request: it is named for one, it holds one's address, or it
+    says that the thing is one."""
+    if not value or value is True:
+        return False
+    if "pr" in name or name[:1] == ["pull"]:
+        return True
+    if isinstance(value, dict):
+        return any(_says_pr(_terms(str(key)), kind) for key, kind in value.items())
+    if not isinstance(value, str) or re.search(r"\s", value):
+        return False
+    return _says_pr(name, value) or (bool(_PR_URL_RE.search(value)) and (
+        " ".join(name) not in _OTHER_KEYS or bool(_WHOLE_ADDRESS_RE.match(value))))
+
+
+def _has_repo(fields):
+    return any(_flat(" ".join(name)) in _REPO_KEYS for name, _value in fields)
+
+
+def _points_at_pr(fields, repo=False):
+    """These fields point at a pull request: one of them does, or they hold a number and there
+    is a repository, theirs or one around them (which is how GitHub counts them)."""
+    names = {" ".join(name) for name, _value in fields}
+    if {"number", "index", "iid"} & names and (repo or _has_repo(fields)):
+        return True
+    return any(_is_pr(name, value) for name, value in fields)
+
+
+def _names_another(name, value, written):
+    """The field names something to act on that is no pull request: `path`, `range`, `ref`."""
+    if " ".join(name) not in _OTHER_KEYS or isinstance(value, bool) or value in ("", {}):
+        return False
+    if isinstance(value, dict) and not written:
+        return not _points_at_pr([(_terms(str(k)), v) for k, v in value.items()])
+    return not _is_pr(name, value)
+
+
+def _each(value):
+    """A value, or everything a list holds, however deep, bar what is null."""
+    todo = [value]
+    for item in todo:                                   # it grows as it is read
+        if isinstance(item, list):
+            todo.extend(item)
+        elif item is not None:
+            yield item
+
+
+def _placed(inp):
+    """(what an input holds, whether any object in it points at a pull request).
+
+    What it holds is (the words of its field, value, about, written) for everything in it, however
+    deep. A list's items come under the list's name. A loop, as _carried_command is.
+    `about`: an order here is one about a pull request. The object it stands in, or one around
+    it, points at one, and none of them names something else to act on. A code host's call may:
+    beside a repository a `path` is a file and a `ref` a branch.
+    `written`: it is part of what is written. That gives no orders and points at nothing."""
+    found, anywhere = [], False
+    todo = [(node, False, False, False, False) for node in _each(inp)]
+    for node, about, other, written, repo in todo:      # it grows as it is read
+        own, inner, parts = [], [], [node]
+        for part in parts:                              # so does this, by what holds arguments
+            for key, value in part.items() if isinstance(part, dict) else ():
+                name = _terms(str(key))
+                last = name[-1] if name else ""
+                aside = written or _is_written(name)
+                for item in _each(value):
+                    own.append((name, item, aside))
+                    if isinstance(item, dict) and last in _HOLDER_KEYS:
+                        parts.append(item)
+                    elif isinstance(item, dict):
+                        inner.append((item, aside))
+        if not written:
+            told = [(name, value) for name, value, aside in own if not aside]
+            repo = repo or _has_repo(told)
+            other = other or (not repo and any(_names_another(*field) for field in own))
+            points = _points_at_pr(told, repo)
+            anywhere = anywhere or points
+            about = not other and (about or points)
+        found.extend((name, value, about, aside) for name, value, aside in own)
+        todo.extend((item, about, other, aside, repo) for item, aside in inner)
+    return found, anywhere
+
+
+def _switched_off(words, fields):
+    """A tool that turns auto-merge both on and off, plainly told to turn it OFF. Text, a
+    blank or no switch at all is not plain, and no switch turns off a tool named to enable."""
+    switches = [v for name, v in fields if " ".join(name) in _SWITCHES]
+    return (not {"enable", "on"}.intersection(words)
+            and bool(switches) and all(v is False for v in switches))
+
+
+def _order_in(name, value, names_pr, about_pr):
+    """What one field of an input says to do to a pull request: `method: merge`,
+    `state: merged`, `event: APPROVE`, `autoComplete: true`, `vote: 10`. "" when nothing."""
+    last = name[-1] if name else ""
+    if isinstance(value, str) and last in _ACT_KEYS:
+        # HOW it would be merged is no act, and a `command` of several words is a shell's,
+        # which the shell rules read.
+        if _HOW_WORDS.intersection(name) or (last == "command" and re.search(r"\s", value)):
+            return ""
+        said = _terms(value)
+        said[:1] = [_DONE.get(word, word) for word in said[:1]]
+        return _act_said(said, names_pr or "pr" in said, about_pr or "pr" in said)
+    if value is False or _UNDO_WORDS.intersection(name):
+        return ""
+    if "automerge" in name or "autocomplete" in name:
+        return "auto"
+    if name in (["enqueue"], ["mergequeue"]):
+        return "queue"
+    if name == ["merge"]:
+        return "merge"
+    if last in _APPROVE_KEYS or (
+            name == ["vote"] and isinstance(value, (int, float)) and value > 0):
+        return "approve"
+    return ""
+
+
+def _is_order(act, name, value, about, written):
+    """The field that says this act is an order to a tool whose name says nothing of a pull
+    request: a verb of one word, or a switch that is on. What is written gives none, though
+    auto-merge set there is set, when it is a pull request that is written to."""
+    if isinstance(value, str) and name[-1] in _VERB_KEYS:
+        return not written and len(value.split()) == 1
+    on = value is True or isinstance(value, dict) or (
+        isinstance(value, str) and value.lower() == "true")
+    return about and on and (
+        act == "auto" or (not written and " ".join(name) in _ORDER_SWITCHES))
+
+
+def _act_in_input(placed, names_pr, reviews):
+    """What the input says to do to a pull request, for a tool whose name does not say it. A
+    tool named for a pull request is read whole, and so is one named for a review, for its
+    approval: `reviews`. Any other is given an order only where it is one about a pull request:
+    a task list has a `status` too, and a page's database a `merge`."""
+    for name, value, about, written in placed:
+        act = _order_in(name, value, names_pr, names_pr or about)
+        if act and (names_pr or _is_order(act, name, value, about, written)):
+            return act
+        if reviews and _order_in(name, value, False, True) == "approve":
+            return "approve"
+    return ""
+
+
+def _review_unsaid(words, fields):
+    """For a tool named for a review: it writes one, with nothing in its input that this hook
+    can read as a comment, a request for changes, or a review left pending. (A plain approval
+    is refused before this is asked.)"""
+    if (_UNDO_WORDS | _ASK_WORDS | _ASIDE_WORDS).intersection(words):
+        return False
+    plain, verbs = False, []
+    for name, value in fields:
+        last = name[-1] if name else ""
+        if last in _APPROVE_KEYS:                       # `approve: false`
+            plain = True
+        elif last in _VERB_KEYS or last in _DECISION_KEYS:
+            said = _terms(value) if isinstance(value, str) else []
+            if _NO_APPROVAL_WORDS.intersection(said) and "submit" not in said:
+                plain = True
+            elif last in _DECISION_KEYS:
+                return True
+            verbs += said
+    verbs = verbs or words
+    # GitHub documents a review CREATED with no event as pending: nobody sees it.
+    return not (plain or (_UNDO_WORDS | _READ_WORDS).intersection(verbs)
+                or (_REVIEW_BEGINS.intersection(verbs) and "submit" not in verbs))
+
+
+def _labels_given(inp, by_name):
+    """(label name, or None when only an ID is given) for every label an input gives, however
+    deep. Only what NAMES a label is read: the written reason beside one is not."""
+    todo = [("", inp, False)]
+    for key, node, inside in todo:                      # it grows as it is read
+        if isinstance(node, dict):
+            for name, value in node.items():
+                words = _words(str(name)) or [""]
+                todo.append((words[-1], value, inside or bool(_LABEL_WORDS.intersection(words))))
+        elif isinstance(node, list):
+            todo.extend((key, value, inside) for value in node)
+        elif node is None or isinstance(node, bool) or not (inside or (by_name and key == "name")):
+            continue
+        elif key in ("id", "ids") or (key in _LABEL_NAME_KEYS and not isinstance(node, str)):
+            yield None
+        elif key in _LABEL_NAME_KEYS:
+            for part in re.split(r"[,\[\]\"']+", node):
+                yield None if _UUID_RE.match(part.strip()) else part.strip()
+
+
+def _connected_tool_block(tool, inp):
+    """The message for a call that merges or approves a pull request, or sets a protected
+    label on one, by a tool that is no shell. "" when it does none of them."""
+    # The last part says what is DONE. The parts before it, the server's name too, can only
+    # say to what: `pull_requests__merge`.
+    groups = [g for g in map(_terms, (tool or "").split("__")) if g]
+    words = groups[-1] if groups else []
+    if not words or _only_reads(words, _LOOK_WORDS):
+        return ""
+    shown = re.sub(r"[^\w.-]", "", _tool_leaf(tool))[:60]
+    placed, points = _placed(inp)
+    fields = [(name, value) for name, value, _about, _written in placed]
+    nouns = {word for group in groups for word in group}
+    names_pr = "pr" in nouns
+    about_pr = names_pr or points
+
+    act = ""
+    if words[-1] not in _STATE_WORDS or _WRITE_WORDS.intersection(words):
+        act = _act_said(words, names_pr, about_pr)
+    if act == "auto" and _switched_off(words, fields):
+        act = ""
+    reviews = about_pr and "review" in words
+    # One of the app's own tools hands back a helper's answer, which may well advise a merge.
+    if not act and (names_pr or reviews or _MCP_NAME_RE.match(tool)):
+        act = _act_in_input(placed, names_pr, reviews)
+    if act in _CONNECTED_MERGE_DOES:
+        return CONNECTED_MERGE_HELP.format(tool=shown, does=_CONNECTED_MERGE_DOES[act])
+    if act == "approve":
+        return SELF_APPROVAL_PR_HELP.format(why=_CONNECTED_REVIEW_WHY["approve"])
+    if reviews and _review_unsaid(words, fields):
+        return SELF_APPROVAL_PR_HELP.format(why=_CONNECTED_REVIEW_WHY["unsaid"])
+
+    # A label. On a code host an issue tool labels a pull request as well as an issue.
+    labels = bool(_LABEL_WORDS & nouns)
+    on_host = isinstance(inp, dict) and any(_flat(k) in _REPO_KEYS for k in inp)
+    if names_pr or (labels and about_pr) or (
+            on_host and (labels or {"issue", "issues"} & nouns)):
+        # `remove_issue_label` calls the label `name`. So does a tool that only DEFINES one,
+        # and defining is setup (as `gh label create` is): it names no issue and no PR.
+        target = about_pr or any("issue" in name or "number" in name for name, _v in fields)
+        given = list(_labels_given(inp, labels and target))
+        for label in given:
+            if label and _is_protected_label(label):
+                return PROTECTED_LABEL_HELP.format(label=label)
+        if None in given:
+            return LABEL_BY_ID_HELP.format(tool=shown)
+    return ""
+
+
 # ── Config-anchor guard: the git ref store is a trust anchor, not scratch space ──
 # Ported from claude-project-kit PR #39 (TOD-111, 2026-08-26); upstream ADR
 # 2026-08-24-config-anchor-and-pin-expiry. This repo ALREADY reads config from the
@@ -892,8 +1657,10 @@ OWN_TICKET_HELP = (
 OWN_TICKET_UNRESOLVED_HELP = (
     "This session is pinned to {ticket}, and this issue write names no ticket the "
     "guard can resolve to it. Issue mutations fail CLOSED: pass the human identifier "
-    "({ticket}) rather than an internal UUID so the binding is checkable. (Comments — "
-    "the reporting channel telemetry travels on — are not affected.)"
+    "({ticket}) rather than an internal UUID so the binding is checkable. A tool that "
+    "takes only a UUID (Linear's current ones do) cannot make this write from here: ask "
+    "for the change in a comment on your ticket. (Comments — the reporting channel "
+    "telemetry travels on — are not affected.)"
 )
 NO_PINNED_TICKET_HELP = (
     "This session's pin says `session_mode: ticket` but carries no ticket ID, so no "
@@ -1300,8 +2067,10 @@ def _payload_has_value(inp, needle: str) -> bool:
 # the weakest link. We key on the TOOL VERB plus self-identifying payload values (a
 # configured state/label ID, or a `<teamKey>-<n>` identifier).
 _MCP_NAME_RE = re.compile(r"^mcp__(?P<server>.+?)__(?P<tool>.+)$")
-_TRACKER_READ_PREFIXES = ("get_", "list_", "search_", "read_", "fetch_", "describe_",
-                          "extract_", "resolve_")
+# A name is compared as its words in snake_case (_tracker_verb), so `CreateIssue` and
+# `create-issue` are `create_issue` (KIT-984). These lists went stale once without a
+# sound, when the tracker renamed its tools, so they are not the whole test: a name whose
+# object is an issue is an issue write whatever its verb (_names_issue_write).
 # EXTENSION POINT: add your tracker MCP's mutation verbs, plus a battery case each.
 _TRACKER_ISSUE_CREATE_TOOLS = frozenset({"create_issue", "issue_create", "add_issue"})
 _TRACKER_ISSUE_WRITE_TOOLS = frozenset({
@@ -1323,6 +2092,23 @@ _TRACKER_OTHER_WRITE_TOOLS = frozenset({
     "create_attachment", "create_attachment_from_upload",
     "prepare_attachment_upload", "delete_attachment",
 })
+_ISSUE_WORDS = frozenset({"issue", "issues", "ticket", "tickets"})
+_ISSUE_CREATE_WORDS = frozenset("create add new open file clone copy duplicate import".split())
+
+
+def _tracker_verb(tool):
+    """A connected tool's name in snake_case, however its server writes it. "" for any tool
+    that is not a connected one."""
+    m = _MCP_NAME_RE.match(tool or "")
+    return "_".join(_words(m.group("tool"))) if m else ""
+
+
+def _names_issue_write(words):
+    """The name's object is an issue itself: `EditIssue`, `BulkUpdateIssue`,
+    `linear_create_issue`. Not what is done TO one (`add_label_to_issue`), and never a
+    comment, which is the reporting channel (§4)."""
+    return (words[-1] in _ISSUE_WORDS and "comment" not in words
+            and words[-2:-1] not in (["to"], ["on"], ["from"], ["for"], ["in"]))
 
 
 def _has_target_key(inp) -> bool:
@@ -1341,12 +2127,13 @@ def _has_target_key(inp) -> bool:
 def _tracker_write_kind(tool, inp, cfg):
     """None | issue-create | issue-write | write. An MCP tool whose verb we don't
     recognize is treated as a write when its payload carries a configured state/label
-    ID or a `<teamKey>-<n>` identifier: an unknown verb must not be a free pass."""
-    m = _MCP_NAME_RE.match(tool or "")
-    if not m:
-        return None
-    base = m.group("tool").lower()
-    if base.startswith(_TRACKER_READ_PREFIXES):
+    ID, a protected label or a `<teamKey>-<n>` identifier: an unknown verb must not be
+    a free pass."""
+    base = _tracker_verb(tool)
+    words = base.split("_")
+    # To resolve an issue is to close it. So `resolve`, a reading word to the rules above, is
+    # none here, wherever in the name it stands: `FindAndResolveIssue` is a write (TOD-203).
+    if not base or ("resolve" not in words and _only_reads(words)):
         return None
     if base in _TRACKER_ISSUE_CREATE_TOOLS:
         return "issue-create"
@@ -1356,11 +2143,14 @@ def _tracker_write_kind(tool, inp, cfg):
         return "issue-write"
     if base in _TRACKER_OTHER_WRITE_TOOLS:
         return "write"
+    if _names_issue_write(words):
+        return "issue-create" if _ISSUE_CREATE_WORDS.intersection(words) else "issue-write"
     lin = cfg.get("linear") or {}
     known = {_clean_id(v) for v in (lin.get("stateIds") or {}).values()}
     known |= {_clean_id(v) for v in ((lin.get("labels") or {}).get("ids") or {}).values()}
     known.discard("")
-    if any(_payload_has_value(inp, k) for k in known) or _payload_ticket_ids(inp):
+    if any(_payload_has_value(inp, k) for k in known) or _payload_ticket_ids(inp) \
+            or _owned_label_hits(inp, cfg):
         return "write"
     return None
 
@@ -1562,9 +2352,10 @@ def _is_ready_id(value, ready) -> bool:
 
 def _states_not_by_id(inp, cfg):
     """The state values this write sets by anything but an ID, as "`key: value`"
-    strings. An ID is a configured `linear.stateIds` value or a UUID. A name, a state
-    type or an object is one the guard cannot tell apart from `ready`. A null or blank
-    value sets no state."""
+    strings. An ID is a configured `linear.stateIds` value or a UUID, by itself or as the
+    one thing in an object (`state: {id: …}`, the shape Linear's current tools take). A
+    name, a state type or any other object is one the guard cannot tell apart from
+    `ready`. A null or blank value sets no state."""
     ids = {_clean_id(v).lower()
            for v in (((cfg.get("linear") or {}).get("stateIds") or {}).values())}
     ids.discard("")
@@ -1572,8 +2363,9 @@ def _states_not_by_id(inp, cfg):
     for k, v in _walk_items(inp):
         if not k or k.lower().replace("_", "").replace("-", "") not in _STATE_KEYS:
             continue
-        if v is None or (isinstance(v, str) and (
-                not v.strip() or v.strip().lower() in ids or _UUID_RE.match(v.strip()))):
+        one = v["id"] if isinstance(v, dict) and list(v) == ["id"] else v
+        if one is None or (isinstance(one, str) and (
+                not one.strip() or one.strip().lower() in ids or _UUID_RE.match(one.strip()))):
             continue
         named.append("`%s: %s`" % (k, json.dumps(v)[:60]))
     return named
@@ -1586,8 +2378,7 @@ def _tracker_write_guards(kind, inp, cfg, pin, mode, ticket, pinned_id, lane="",
     foreign = {t for t in targets if team and not t.startswith(team + "-")}
     # The lane and a pin never meet: with the marker, no pin is read (_pipeline_guards).
     own = _worktree_ticket() if lane else ""
-    m = _MCP_NAME_RE.match(tool or "")
-    verb = m.group("tool").lower() if m else ""
+    verb = _tracker_verb(tool)
 
     # ── protected labels: supervision and human signals (§5, §6) ────────────────
     # A WITHHOLDING check, so it is scoped to PINNED sessions and to sessions on the
@@ -1664,12 +2455,13 @@ def _tracker_write_guards(kind, inp, cfg, pin, mode, ticket, pinned_id, lane="",
             block(AC_INTEGRITY_HELP.format(fields=", ".join(fields), ticket=mine))
 
 
-def _pipeline_guards(tool, inp) -> None:
-    """§2's fixed check order: existence → parse/validate → mode."""
+def _pipeline_guards(tool, inp, cmd) -> None:
+    """§2's fixed check order: existence → parse/validate → mode. `cmd` is the shell
+    command the call carries, or None (_shell_call)."""
     if not _pipeline_configured():
         return                       # OFF. Nothing that can fail runs before this.
     tool = tool or ""
-    mutating = (tool in ("Edit", "Write", "NotebookEdit", "Bash")
+    mutating = (tool in ("Edit", "Write", "NotebookEdit") or cmd is not None
                 or tool.startswith("mcp__"))
     cfg, source = _read_delivery_config()
     if cfg is None:
@@ -1721,8 +2513,7 @@ def _pipeline_guards(tool, inp) -> None:
             if rel and _matches_any_glob(rel, globs):
                 block(SCOPE_FENCE_HELP.format(path=rel, mode=mode or "pinned"))
         # _strip_prose site 3 of 4.
-        if tool == "Bash" and _grader_mutate_re(globs).search(
-                _strip_prose(inp.get("command", ""))):
+        if cmd is not None and _grader_mutate_re(globs).search(_strip_prose(cmd)):
             block(SCOPE_FENCE_BASH_HELP)
 
     # ── ticket-branch: the branch must carry the PINNED id, case-insensitively ──
@@ -1730,8 +2521,7 @@ def _pipeline_guards(tool, inp) -> None:
         touches_branch = (
             (tool in ("Edit", "Write") and _in_project(inp.get("file_path", "")))
             # _strip_prose site 4 of 4.
-            or (tool == "Bash" and re.search(
-                r"\bgit\s+commit\b", _strip_prose(inp.get("command", ""))))
+            or (cmd is not None and re.search(r"\bgit\s+commit\b", _strip_prose(cmd)))
         )
         if touches_branch:
             branch = _current_branch()
@@ -1765,12 +2555,18 @@ def _pipeline_guards(tool, inp) -> None:
 # command text. Stripping heredocs generally would blind the guard to
 # `bash <<'EOF' … rm -rf / … EOF`, which is a worse failure than a false positive,
 # so the safe spelling is a body file: `gh pr create --body-file /tmp/body.md`.
-def _strip_prose(c: str) -> str:
+#
+# v4 (TOD-203): `fields` leaves a quoted value after `-F` in. To git that is a file's name,
+# but to `gh api` it is a field of the request: a label, a review's event, a whole
+# mutation. Only the three rules on GitHub's API ask for it, each BESIDE the text it
+# always read, because a field can also cut a command short (`-F 'a=;'`) or look like an
+# exemption.
+def _strip_prose(c: str, fields: bool = False) -> str:
     # -[a-zA-Z]*m catches combined short flags too (git commit -am / -sm "msg").
     return re.sub(
         r"(-[a-zA-Z]*m|--message|--title|--body|--body-file|--notes|-t|-b|-F)"
         r"(\s+|=)(\"(?:[^\"\\]|\\.)*\"|'[^']*')",
-        r"\1\2''",
+        lambda m: m[0] if fields and m[1] == "-F" else m[1] + m[2] + "''",
         c,
     )
 
@@ -1830,7 +2626,8 @@ LOCAL_DISPATCH_HELP = (
 
 # ── Reading a shell command: the lexer ──────────────────────────────────────────
 # Ported 2026-12-24 from claude-project-kit (origin/main 804116d), word for word, for
-# the install guard below, which is its only reader in this file. `_shell_commands` is
+# the install guard below, which is its only reader in this file. (`_expand_path`, at the
+# end, has a second one: `_shell_call`, for the folder a call names.) `_shell_commands` is
 # a small quote-aware shell lexer: it drops comments, redirections (and their targets),
 # heredoc bodies and line continuations, splits on `;` `&&` `||` `|` `&` `(` `)` and
 # newlines only OUTSIDE quotes, and descends into `$(…)`, backticks, `sh -c '…'` and
@@ -2153,22 +2950,21 @@ def _expand_path(text, base):
 # Reads the RAW command through the shell lexer, so a grep pattern, a commit message or
 # an echo that only NAMES an install is one word of another command, never a command of
 # its own. Wrappers (`sudo`, `env`, `xargs`), `sh -c`, `$(…)`, `python -m pip` and
-# `corepack <tool>` are followed. The directory an `npx` runs in is the payload's `cwd`
-# (the folder the session's shell is in), moved by each literal `cd` on the line.
+# `corepack <tool>` are followed. The directory an `npx` runs in is the folder the call
+# names for its shell (the app's terminal has a `cwd` of its own), else the payload's `cwd`
+# (the folder the session's shell is in), moved by each literal `cd` on the line. A
+# terminal tab that is open already stands where earlier commands left it. No call says
+# where that is, so there the session's folder is judged.
 #
 # `--help` or `-h` allows a command only among the tool's own options, before the first
 # word that is not an option: `npm install --help` prints help and runs nothing. After
 # that word the flag belongs to what the command runs, so `npx cowsay --help` and
 # `uvx ruff --help` still fetch a package and run it, and are judged like any other.
 #
-# TWO DIFFERENCES FROM THE KIT'S GUARD. The table and the rest of the logic are the
-# kit's, unchanged.
-#   1. It reads the Bash tool only. The kit reads a shell command whichever tool
-#      carries it (its KIT-984: Monitor, the desktop app's terminal). This hook has no
-#      such routing for ANY of its shell rules, so a command sent through another tool
-#      is read by none of them, this one included. Porting that is its own change; two
-#      battery cases pin the gap so that port flips them on purpose.
-#   2. `npx <name>` counts a package, or the project's own name or command, only in
+# ONE DIFFERENCE FROM THE KIT'S GUARD. The table and the rest of the logic are the
+# kit's, unchanged. (There was another until TOD-203: this hook read the Bash tool only.
+# Now every shell rule here reads a command whichever tool carries it, see _shell_call.)
+#   1. `npx <name>` counts a package, or the project's own name or command, only in
 #      npm's LOCAL PREFIX: the first folder at or above the directory that holds a
 #      package.json or a node_modules. A command link in node_modules/.bin still
 #      counts in every folder above, because that is where npm itself looks. The kit
@@ -2183,10 +2979,11 @@ def _expand_path(text, base):
 # a value flag this table does not know placed before the subcommand, a tool or a
 # subcommand this table does not list (`pip download`, `go run pkg@version`,
 # `deno run <url>`, a system package manager such as `apt-get`), a lockfile entry
-# written by hand and then installed with `npm ci`, and any command another tool
-# carries (difference 1). It makes the ordinary path visible and the owner's. The
-# layers that hold are review of the lockfile diff, CI's own clean install,
-# `ignore-scripts`, and a sandbox with a network allowlist.
+# written by hand and then installed with `npm ci`, and a command that another tool
+# carries where the hook does not look for one (_SHELL_TOOLS, above, says where). It
+# makes the ordinary path visible and the owner's. The layers that hold are review of
+# the lockfile diff, CI's own clean install, `ignore-scripts`, and a sandbox with a
+# network allowlist.
 INSTALL_GUARD_ON = True     # a project whose sessions may add packages sets this False
 INSTALL_HELP = (
     "🔒 Blocked: `{what}` {why}. An install runs other people's code as this account, "
@@ -2550,6 +3347,12 @@ def _dispatch(data):
     """All tool guards. Runs inside the fail-closed boundary (see module docstring)."""
     tool = data.get("tool_name", "")
     inp = data.get("tool_input", {})
+    # The shell command this call carries, whatever the tool is called, and the folder it says
+    # it starts in. None when it carries none. Every shell rule below reads `cmd`, and no rule
+    # asks the tool's name (KIT-984; a battery case pins it).
+    cmd, cmd_dir = _shell_call(tool, inp, data.get("cwd"))
+    if cmd is not None and _line_cost(cmd) > LONGEST_LINE ** 2:
+        block(LONGEST_LINE_HELP)
 
     # ── Self-edit guard (Edit/Write/NotebookEdit) — GAP 1 ───────────────────────
     if tool in ("Edit", "Write", "NotebookEdit"):
@@ -2584,9 +3387,7 @@ def _dispatch(data):
 
     # _strip_prose site 2 of 4: a commit message quoting "git commit" (or a PR body
     # quoting a filename) is prose, not a second operation.
-    if tool == "Bash" and re.search(
-        r"\bgit\s+commit\b", _strip_prose(inp.get("command", ""))
-    ):
+    if cmd is not None and re.search(r"\bgit\s+commit\b", _strip_prose(cmd)):
         branch = _current_branch()
         if branch in PROTECTED_BRANCHES:
             block(BRANCH_HELP.format(branch=branch))
@@ -2597,10 +3398,10 @@ def _dispatch(data):
             if merged:
                 block(MERGED_PR_HELP.format(branch=branch, number=merged["number"]))
 
-    # ── Bash ────────────────────────────────────────────────────────────────────
-    if tool == "Bash":
-        cmd = inp.get("command", "")
+    # ── Bash, and any other call that carries a shell command ───────────────────
+    if cmd is not None:
         scan = _strip_prose(cmd)          # _strip_prose site 1 of 4
+        sent = _strip_prose(cmd, fields=True)     # with what `gh api` is sent by `-F`
 
         # ── Local-dispatch guard: a session may not write its own pin ───────────
         if _invokes_local_dispatch(scan):
@@ -2650,9 +3451,9 @@ def _dispatch(data):
 
         # ── Install guard: a session installs only what a lockfile already pins ──
         # See INSTALL_HELP. Reads the RAW command through the shell lexer, in the folder
-        # the payload says the session's shell is in.
+        # the call says its shell starts in, else the one the session's shell is in.
         if INSTALL_GUARD_ON:
-            _install = _install_block(cmd, data.get("cwd"))
+            _install = _install_block(cmd, cmd_dir or data.get("cwd"))
             if _install:
                 block(_install)
 
@@ -2697,11 +3498,16 @@ def _dispatch(data):
                 "(`gh pr merge --disable-auto` is still allowed, to undo an auto-merge "
                 "that shouldn't have been enabled.)"
             )
+        # The same merge sent straight to the API (KIT-897): a write to
+        # /pulls/<n>/merge, or a GraphQL mutation that merges, auto-merges or queues a PR.
+        _api_merge = _api_merge_in(scan) or _api_merge_in(sent)
+        if _api_merge:
+            block(API_MERGE_HELP.format(why=_API_MERGE_WHY[_api_merge]))
 
         # ── PR self-approval guard — TOD-111 ────────────────────────────────────
         # Approving a pull request is a SIGNAL TO A HUMAN that someone else looked
         # at the work — the same class of action as merging it, and the same answer.
-        _approval = _self_approval_in(scan)
+        _approval = _self_approval_in(scan) or _self_approval_in(sent)
         if _approval:
             block(SELF_APPROVAL_PR_HELP.format(why=_SELF_APPROVAL_PR_WHY[_approval]))
 
@@ -2709,7 +3515,7 @@ def _dispatch(data):
         # Applying (or removing) a protected label is an ACKNOWLEDGEMENT, and an
         # acknowledgement is Braeden's action for the same reason a merge is: it
         # grants permission to the very change the session is proposing.
-        _bad_label = _protected_label_in(scan)
+        _bad_label = _protected_label_in(scan) or _protected_label_in(sent)
         if _bad_label:
             block(PROTECTED_LABEL_HELP.format(label=_bad_label))
 
@@ -2776,6 +3582,12 @@ def _dispatch(data):
                 "blocked. Run destructive changes only on the local DB, via migrations."
             )
 
+    # ── A merge, an approval or a protected label with no shell in sight ────────
+    # A code host's, a tracker's or the app's own tool (KIT-984): _connected_tool_block.
+    _by_tool = _connected_tool_block(tool, inp)
+    if _by_tool:
+        block(_by_tool)
+
     # ── Read ────────────────────────────────────────────────────────────────────
     if tool == "Read":
         path = inp.get("file_path", "")
@@ -2834,26 +3646,41 @@ def _dispatch(data):
     # branch the agent should be told to branch, not handed a pipeline diagnostic.
     # Inert unless `delivery.json` exists — see the section header above. Off costs
     # a `stat` plus, when the working tree has no copy, one local `git cat-file`.
-    _pipeline_guards(tool, inp)
+    _pipeline_guards(tool, inp, cmd)
 
 
 # ── Entry point ─────────────────────────────────────────────────────────────────
+# Everything below runs inside the deadline's catch (KIT-684): a call the hook could not
+# judge in time is refused. Past this line the deadline unwinds, killing the subprocess
+# it interrupts, rather than stopping the process where it stands.
+_DEADLINE_CATCHABLE = True
 try:
-    data = json.load(sys.stdin)
-except Exception:
-    # A totally unparseable payload isn't a tool call we can reason about (and the
-    # harness — not the model — builds this stdin), so there's nothing to block.
-    sys.exit(0)
+    try:
+        data = json.load(sys.stdin)
+    except RecursionError:
+        # Not a broken payload: an input nested thousands deep is one the session wrote, and
+        # a connected tool ignores a field it does not know. Waving it through would switch
+        # every guard off for the call (KIT-984).
+        block("this call's input is nested too deep for the hook to read, so it is refused, "
+              "never let through unjudged.")
+    except Exception:
+        # A totally unparseable payload isn't a tool call we can reason about (and the
+        # harness — not the model — builds this stdin), so there's nothing to block.
+        _deadline_disarm()
+        sys.exit(0)
 
-# GAP 4: fail CLOSED. If a security matcher raises on a crafted/unexpected
-# tool_input, block (exit 2) instead of crashing to exit 1 (which Claude Code would
-# treat as non-blocking → the tool would run). The workflow guards inside swallow
-# their own errors, so only genuine security-check failures reach here.
-try:
-    _dispatch(data)
-except SystemExit:
-    raise  # an explicit allow/deny already decided
-except Exception as exc:
-    block(f"pre-tool-use security hook errored ({type(exc).__name__}); failing closed (deny)")
+    # GAP 4: fail CLOSED. If a security matcher raises on a crafted/unexpected
+    # tool_input, block (exit 2) instead of crashing to exit 1 (which Claude Code would
+    # treat as non-blocking → the tool would run). The workflow guards inside swallow
+    # their own errors, so only genuine security-check failures reach here.
+    try:
+        _dispatch(data)
+    except SystemExit:
+        raise  # an explicit allow/deny already decided
+    except Exception as exc:
+        block(f"pre-tool-use security hook errored ({type(exc).__name__}); failing closed (deny)")
+    _deadline_disarm()
+except _HookDeadline:
+    block(HOOK_DEADLINE_HELP)
 
 sys.exit(0)
