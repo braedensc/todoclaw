@@ -8,9 +8,10 @@ import type { TourStep } from './FeatureTour'
 // The tour is ONE section. It OPENS at the top of the app (`app-top`, the real masthead) so the
 // first thing a first-run user sees is the app itself; DemoScene then mounts inline below that
 // (in place of the real board/plan/reminders it stands in for — see DemoScene's own comment), so
-// the real chrome around it is never hidden. The middle panels point at the example scene's own
-// `demo-*` anchors; the LAST one points at the REAL Account nav / bottom bar sitting right there
-// in the shell — no look-alike copy.
+// the scene never hides the real chrome around it (the step card can: on a sideways phone it lies
+// over the bottom bar on steps that aren't about the bar). The middle panels point at the example
+// scene's own `demo-*` anchors; the LAST one points at the REAL Account nav / bottom bar sitting
+// right there in the shell — no look-alike copy.
 //
 // STEP ORDER MUST MATCH DemoScene's section order — the overlay scrolls each anchor into view, so
 // a mismatch scrolls the page backwards mid-tour.
@@ -72,7 +73,7 @@ export function demoTour(isMobile: boolean): TourStep[] {
       : []),
     {
       target: 'demo-add',
-      ...(isMobile ? { also: 'nav-add' } : {}),
+      ...(isMobile ? { also: 'nav-add', sidewaysTarget: 'task-type' } : {}),
       title: 'Three kinds of task',
       body: isMobile
         ? 'Add with the ✚ tab. Say how urgent and important it is, then pick a type:'

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import type { Task } from '../../types/task'
 import { quadrantMeta } from '../../lib/quadrants'
+import { useKeepInViewOnTurn } from '../../hooks/use-keep-in-view-on-turn'
 import { daysUntil } from '../../lib/scoring'
 import { formatDueTime, minutesUntilDueTime } from '../../lib/dates'
 import {
@@ -116,6 +117,8 @@ export function ListRow({
   const [expanded, setExpanded] = useState(false)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(task.text)
+  const titleRef = useRef<HTMLDivElement>(null)
+  useKeepInViewOnTurn(titleRef, expanded)
 
   // Null x/y (not-yet-placed tasks) fall back to grid center for the quadrant color, matching
   // scoring.
@@ -320,7 +323,10 @@ export function ListRow({
           (flex-wrap); desktop stays single-line (wide:flex-nowrap). The task text itself wraps
           (line-clamp-2 collapsed, full on expand — see the text span below) so it is never
           starved out of view, however heavy the badges get. */}
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3 wide:flex-nowrap wide:gap-3">
+      <div
+        ref={titleRef}
+        className="flex flex-wrap items-center gap-2 px-4 py-3 wide:flex-nowrap wide:gap-3"
+      >
         {editing ? (
           <div className="flex min-w-0 flex-1 items-center gap-2 wide:gap-3">
             {leading}

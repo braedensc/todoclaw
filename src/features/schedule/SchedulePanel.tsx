@@ -463,6 +463,8 @@ export function SchedulePanel({
         <div
           role="group"
           aria-label="Task type"
+          // The tour points here on a sideways phone, where the whole add form can't fit.
+          data-tour="task-type"
           className={`mt-1.5 gap-0.5 rounded-[10px] bg-bg p-0.5 ${touch ? 'flex w-full' : 'inline-flex'}`}
         >
           <button
