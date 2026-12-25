@@ -267,6 +267,7 @@ person decides. This table says which is which, so a sync report can be read.
 |---|---|---|---|
 | `scripts/pr_conflict.py` | TOD-125 | **byte-identical** to the kit | The monitor half runs here; the waker half serves no checkout in this repo. Its whole selftest runs in CI, with one case stubbed: case 23 compares the role-account marker against the kit's bounce driver, which this repo does not vendor |
 | `.github/workflows/pr-conflict-monitor.yml` | TOD-125 | the kit's job, **this repo's header** | Only the header comment differs |
+| `.claude/hooks/pre-tool-use.py`, the merge, shell and deadline parts | TOD-203 | **the kit's functions, three adapted** | From the kit's KIT-684, KIT-897 and KIT-984. `_connected_tool_block` refuses an approval in this repo's own words, `_strip_prose` can leave in a quoted value after `-F`, which the kit's never blanked, and `_carried_command` stops at the limit on a command's line length (`LONGEST_LINE`), which is this repo's own. The rest of the hook is adapted too, and is not recorded here part by part |
 | `.claude/hooks/stop-pr-check.py` | #59, 2026-07-03 | **adapted** | Predates TOD-122 by two months; #430 only recorded it here. Matched no kit revision checked on 2026-09-17 |
 | `.claude/skills/fix-ci/SKILL.md` | #430 (TOD-122) | **adapted** | Matched no kit revision checked on 2026-09-17 |
 | `docs/SESSION-BRIEF.md` | KIT-232 | **the kit's brief**, one word changed | Taken from the kit at bbe2000; "the kit ships" reads "this repo ships" for `/fix-ci` |
