@@ -28,6 +28,11 @@ root-owned marker file, which wins over any pin found for that account. See
 `_pipeline_configured`, `_lane_marker` and `_pipeline_guards`. Every git and gh
 call runs without the session's GIT_* variables or a global git config: see
 `_child_env`.)
+
+WHICH CHECKOUT (added 2026-12-25, from the kit's KIT-214 and KIT-242)
+`_resolve_root` asks once per call, before any guard, which checkout the session is
+acting in. That is not always the one this file sits in: for a session the desktop app
+starts in a worktree, this file runs from the main checkout.
 """
 import errno
 import hashlib
@@ -157,11 +162,26 @@ def _child_env():
     return _CHILD_ENV
 
 
-# ── Branch guard: no edits or commits while on main ─────────────────────────────
-# Enforces the feature-branch workflow automatically (see docs/COLLABORATION.md).
-# Edit/Write and `git commit` are blocked whenever the todoclaw repo is on a
-# protected branch, so starting new work *forces* a branch first. This is what
-# keeps main clean and conflict-free when several people (or agents) share the repo.
+# ── Session root: WHICH checkout is this session acting in? ─────────────────────
+# Ported 2026-12-25 from claude-project-kit (KIT-214 and KIT-242, at kit 09023c5),
+# lifted by name. Until then every guard here judged the checkout this FILE sits in.
+#
+# settings.json runs the hook as `$CLAUDE_PROJECT_DIR/.claude/hooks/…`. For a session
+# the desktop app starts in `.claude/worktrees/<name>`, that variable is the MAIN
+# checkout, so the hook ran from there and judged the session as the main checkout:
+# each commit was "on main" and each Edit/Write into its own worktree was "a different
+# checkout". A subagent in a worktree of its own met the same thing, because it inherits
+# the variable from its parent.
+#
+# So the root is resolved once per call, from the payload (_resolve_root):
+#   * the anchor is CLAUDE_PROJECT_DIR, or this file's own checkout without it: the
+#     session cannot move either;
+#   * the folder the harness keeps the session's transcript in names the worktree the
+#     session was launched in. No tool call moves it. Exactly one worktree of this repo
+#     must match, or the anchor stays, the strict reading, and the block says so;
+#   * the payload's `cwd` counts only for a subagent (`agent_id`), and only when it is a
+#     worktree of this repo. A main session's `cwd` never counts: a persisted `cd` moves
+#     it, and a root that followed it could be walked out from under every guard.
 #
 # realpath'd (2026-08-25): the pipeline pin below is keyed on
 # sha256(PROJECT_ROOT), and the dispatcher that WRITES the pin keys it on
@@ -169,9 +189,190 @@ def _child_env():
 # read as absent — which in ticket mode fails closed and bricks the session. The
 # comparison helpers realpath both sides for the same reason, so a symlinked
 # checkout cannot make an in-project path look foreign (a fail-OPEN regression).
-PROJECT_ROOT = os.path.realpath(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+#
+# TWO DIFFERENCES FROM THE KIT'S CODE, both in _transcript_worktree:
+#   1. It looks for the launch folder among all the folders of the transcript's path. The
+#      kit reads the last one only, which for a subagent is `subagents`: a desktop
+#      session's subagent then belonged to the main checkout, and so did the ticket and the
+#      pin it is bound by.
+#   2. It asks git through _child_env, as every other git call in this file does. The kit
+#      leaves that one call out, to keep it byte-identical with the copies in its other two
+#      hooks; there are no copies here.
+_FILE_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+_ENV_ROOT = os.environ.get("CLAUDE_PROJECT_DIR") or _FILE_ROOT
+
+
+def _cwd_git_toplevel():
+    """Git toplevel of the hook process's cwd, or None when not in a repo. Only the
+    fallback for a subagent whose payload carries no `cwd` (KIT-242): the desktop app
+    starts every hook process in the main checkout."""
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            env=_child_env(),
+            text=True,
+            timeout=3,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return os.path.realpath(r.stdout.strip())
+    except Exception:
+        pass
+    return None
+
+
+def _dir_git_toplevel(d: str):
+    """Git toplevel of directory `d`, or None when it is not in a repo (KIT-242)."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", d, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            env=_child_env(),
+            text=True,
+            timeout=3,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return os.path.realpath(r.stdout.strip())
+    except Exception:
+        pass
+    return None
+
+
+def _git_common_dir(d: str):
+    """The shared `.git` dir for `d` — IDENTICAL across every worktree of one
+    repo, and different for an unrelated repo. This is what makes the widening
+    below safe: it proves the cwd is a sibling worktree of CLAUDE_PROJECT_DIR
+    rather than just some other checkout the session wandered into."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", d, "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            env=_child_env(),
+            text=True,
+            timeout=3,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return os.path.realpath(os.path.join(d, r.stdout.strip()))
+    except Exception:
+        pass
+    return None
+
+
+def _sanitized_dir(path: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9]", "-", path)
+
+
+def _transcript_worktree(data, anchor: str):
+    """(worktree, unresolved) for the session this call belongs to, from its transcript path.
+
+    The harness files a session's transcript in a folder named after the directory it was
+    launched in, every non-alphanumeric character turned into "-". A subagent's sits below
+    that one, in `<launch>/<session>/subagents/`, or two folders further down for a
+    workflow's. So the launch folder is looked for among ALL the folders of the path.
+
+    worktree: the one worktree of `anchor`'s repo that a folder of the path names, realpath'd,
+    or None. unresolved: True when no folder of the path names the anchor or a single
+    worktree. That is the state in which every guard would judge the session as the anchor,
+    so the callers say so out loud (contract §13) instead of failing quietly."""
+    tp = data.get("transcript_path") if isinstance(data, dict) else None
+    if not isinstance(tp, str) or not tp.strip():
+        return None, False
+    folders = set(os.path.dirname(tp).split(os.sep)) - {""}
+    if not folders:
+        return None, False
+    unknown = folders.isdisjoint({_sanitized_dir(anchor), _sanitized_dir(os.path.realpath(anchor))})
+    try:
+        r = subprocess.run(
+            ["git", "-C", anchor, "worktree", "list", "--porcelain"],
+            capture_output=True,
+            env=_child_env(),
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return None, unknown
+    if r.returncode != 0:
+        return None, unknown
+    found = set()
+    for line in r.stdout.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        listed = line[len("worktree "):].strip()
+        real = os.path.realpath(listed)
+        if folders & {_sanitized_dir(listed), _sanitized_dir(real)} and os.path.isdir(real):
+            found.add(real)
+    if len(found) == 1:
+        return found.pop(), False
+    return None, unknown
+
+
+# Set by _resolve_root; appended to the branch and cross-worktree blocks, so a session that
+# is misjudged can tell Braeden WHY rather than retrying or respelling.
+ROOT_UNRESOLVED_NOTE = (
+    "\n⚠ This hook could not tell which worktree this session runs in: its transcript "
+    "folder matches none (or more than one) of this repo's worktrees, so it judged the "
+    "session as `{anchor}`. That is a fault in the harness or in this hook, not in your "
+    "change. Do not work around it; tell Braeden."
+)
+_ROOT_NOTE = ""
+
+
+def _resolve_root(data) -> str:
+    """The acting session's root, resolved per-invocation from the payload.
+
+    CLAUDE_PROJECT_DIR is the anchor because it is NOT model-mutable. Two values may
+    widen it, each only to another worktree of the SAME repo:
+      1. the transcript folder (see _transcript_worktree) names the worktree the
+         session was launched in, which is what CLAUDE_PROJECT_DIR meant before
+         Claude Code 2.1.286. The model cannot move it.
+      2. the cwd, ONLY for a subagent: the payload carries `agent_id` (the CLI sets
+         it only for a subagent) AND the cwd's git toplevel shares a
+         --git-common-dir with the anchor. That cwd is the payload's `cwd` (KIT-242);
+         the hook process's own cwd only when the payload has none, because the
+         desktop app starts every hook in the main checkout.
+    Anything else falls back. This is deliberate: the hook is spawned with the
+    CURRENT session cwd, which a persisted `cd` moves — so a cwd-derived root for a
+    main session would let `cd ~/other-checkout` switch OFF the branch,
+    branch-naming and cross-worktree guards for the rest of the session.
+
+    The root BEFORE step 2 is kept in _SESSION_ROOT: what a session is bound to (the
+    ticket its worktree folder names, KIT-241) must not move with a subagent's cwd.
+    """
+    global _ROOT_NOTE, _SESSION_ROOT
+    env_root = os.path.realpath(_ENV_ROOT)
+    session_root, unresolved = _transcript_worktree(data, env_root)
+    _ROOT_NOTE = ROOT_UNRESOLVED_NOTE.format(anchor=env_root) if unresolved else ""
+    session_root = session_root or env_root
+    _SESSION_ROOT = session_root
+    if not data.get("agent_id"):
+        return session_root  # main session → its launch worktree, never the cwd
+    # KIT-242: the payload's `cwd` names where the subagent works. The process cwd is
+    # only the fallback for a harness that sends none: the desktop app starts every
+    # hook in the main checkout, so that cwd named it for every subagent (measured).
+    _cwd = data.get("cwd")
+    top = (_dir_git_toplevel(_cwd) if isinstance(_cwd, str) and os.path.isabs(_cwd)
+           else _cwd_git_toplevel())
+    if not top:
+        return session_root
+    common = _git_common_dir(top)
+    if common and common == _git_common_dir(env_root):
+        _ROOT_NOTE = ""
+        return top  # same repo family → a genuine sibling worktree
+    return session_root
+
+
+
+PROJECT_ROOT = os.path.realpath(_ENV_ROOT)
+_SESSION_ROOT = PROJECT_ROOT
+
+
+# ── Branch guard: no edits or commits while on main ─────────────────────────────
+# Enforces the feature-branch workflow automatically (see docs/COLLABORATION.md).
+# Edit/Write and `git commit` are blocked whenever the todoclaw repo is on a
+# protected branch, so starting new work *forces* a branch first. This is what
+# keeps main clean and conflict-free when several people (or agents) share the repo.
 PROTECTED_BRANCHES = {"main", "master"}
 BRANCH_HELP = (
     "You're on `{branch}` in the todoclaw repo, where direct edits/commits are "
@@ -296,12 +497,8 @@ def _in_project(path: str) -> bool:
 # `git add`/`git commit` are NOT mutations and stay allowed, so a session can still
 # stage/commit a legitimately-authored hook change (which CI then gates — see
 # ci.yml's "Hooks change guard"). Resolving a path fails → treat as protected.
-CLAUDE_DIR = os.path.join(PROJECT_ROOT, ".claude")
-HOOKS_DIR = os.path.join(CLAUDE_DIR, "hooks")
-SELF_EDIT_FILES = {
-    os.path.join(CLAUDE_DIR, "settings.json"),
-    os.path.join(CLAUDE_DIR, "settings.local.json"),
-}
+# Which checkouts: _guard_roots, asked per call, because the session's root is.
+SELF_EDIT_FILES = ("settings.json", "settings.local.json")
 # Path token used by the Bash arm — .claude/hooks/… or .claude/settings[.local].json.
 # Either separator, so a Windows-style spelling cannot slip past.
 _SELF_EDIT_PATH = r"\.claude[/\\](?:hooks[/\\]|settings(?:\.local)?\.json)"
@@ -326,22 +523,36 @@ SELF_EDIT_BASH_HELP = (
 )
 
 
+def _guard_roots():
+    """Every checkout whose guard files this hook protects: the acting session's, the
+    session's own when a subagent acts from another worktree, and the one the hook runs
+    from. For a desktop-app session that last one is the main checkout, and its copy is the
+    one judging this very call, so moving the session's root to its worktree must not leave
+    that copy writable."""
+    return {PROJECT_ROOT, _SESSION_ROOT, os.path.realpath(_ENV_ROOT),
+            os.path.realpath(_FILE_ROOT)}
+
+
 def _is_self_guard_path(path: str) -> bool:
-    """True if `path` is a hook script or a settings file. Unresolvable → protected."""
+    """True if `path` is a hook script or a settings file of any checkout in _guard_roots.
+    Unresolvable → protected."""
     if not path:
         return False
     try:
         ap = os.path.realpath(path)
     except Exception:
         return True  # can't resolve → fail closed
-    if ap in {os.path.realpath(p) for p in SELF_EDIT_FILES}:
-        return True
-    try:
-        return os.path.commonpath([ap, os.path.realpath(HOOKS_DIR)]) == os.path.realpath(
-            HOOKS_DIR
-        )
-    except Exception:
-        return False
+    for root in _guard_roots():
+        claude = os.path.join(root, ".claude")
+        if ap in {os.path.realpath(os.path.join(claude, n)) for n in SELF_EDIT_FILES}:
+            return True
+        hooks = os.path.realpath(os.path.join(claude, "hooks"))
+        try:
+            if os.path.commonpath([ap, hooks]) == hooks:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _mutate_re(path_re: str):
@@ -387,7 +598,7 @@ def _bash_targets_own_guard(scan: str) -> bool:
     in a command, so reading an unrelated checkout's hook — a fresh clone in the
     scratchpad, another repo entirely — was blocked as if it were self-edit. It
     is not: this hook protects THIS project's guards, and a path that resolves
-    outside PROJECT_ROOT is somebody else's file.
+    outside every checkout in _guard_roots is somebody else's file.
 
     A RELATIVE path stays protected regardless of where it resolves, because the
     session's shell cwd is not knowable from here and `../../.claude/hooks/x`
@@ -399,11 +610,13 @@ def _bash_targets_own_guard(scan: str) -> bool:
     tokens = [m.group(1) for m in _SELF_EDIT_TOKEN_RE.finditer(scan)]
     if not tokens:
         return True                      # matched the operator but not the path → fail closed
+    roots = _guard_roots()
     for tok in tokens:
         if not os.path.isabs(tok):
             return True                  # relative → assume ours
         try:
-            if os.path.commonpath([os.path.realpath(tok), PROJECT_ROOT]) == PROJECT_ROOT:
+            real = os.path.realpath(tok)
+            if any(os.path.commonpath([real, root]) == root for root in roots):
                 return True
         except Exception:
             return True                  # unresolvable → fail closed
@@ -826,8 +1039,9 @@ def _carried_command(inp):
 def _shell_call(tool, inp, session_dir):
     """(command, folder) for a call that carries a shell command, else (None, None).
 
-    `folder` is where the call says its shell starts, for the install guard, which judges
-    `npx <tool>` by its folder: the app's terminal has a `cwd` of its own. None is the
+    `folder` is where the call says its shell starts, for the two guards that judge by it,
+    the install guard an `npx <tool>` and the commit-checkout guard a commit: the app's
+    terminal has a `cwd` of its own. None is the
     session's own folder, and so is a `cwd` that names no folder that is there."""
     name = _tool_leaf(tool).rsplit("__", 1)[-1]
     folder_keys = _SHELL_TOOLS.get(name, _FOLDER_KEYS)
@@ -1934,12 +2148,10 @@ def _worktree_ticket() -> str:
     Any team's key: a Stage E review session runs in REV-12 in a repository whose
     own team is another, and REV-12 is its ticket.
 
-    Read from PROJECT_ROOT, which this hook anchors on its own file — settings.json
-    runs it as `$CLAUDE_PROJECT_DIR/.claude/hooks/…`, the session's launch worktree
-    — and never on the cwd. On this lane every sibling worktree is named after a
-    ticket, so a cwd-derived root would hand a subagent acting from <base>/TOD-456
-    that ticket as its own."""
-    for path in (PROJECT_ROOT, os.path.dirname(PROJECT_ROOT)):
+    Read from the SESSION's root (_SESSION_ROOT), never a subagent's cwd-widened
+    one: on this lane every sibling worktree is named after a ticket, so the widened
+    root would hand a subagent acting from <base>/TOD-456 that ticket as its own."""
+    for path in (_SESSION_ROOT, os.path.dirname(_SESSION_ROOT)):
         m = _TICKET_DIR_RE.match(os.path.basename(path or ""))
         if m:
             return m.group(0)
@@ -1983,6 +2195,21 @@ def _read_pin(cfg):
     if exp <= datetime.now(timezone.utc):
         return pin, "expired", path
     return pin, "ok", path
+
+
+def _session_pin(cfg):
+    """_read_pin for the SESSION's root. A subagent in a worktree of its own moves
+    PROJECT_ROOT there (_resolve_root), and no dispatcher writes a pin for that folder: read
+    under it, the pin would be `absent` and every withholding guard below would open for the
+    subagent alone. The kit reads the pin under the widened root; here a subagent stays bound
+    by the session it belongs to, as it was before the root could move. (_pin_path keeps
+    deriving its key from PROJECT_ROOT: the dispatcher's selftest checks that text.)"""
+    global PROJECT_ROOT
+    acting, PROJECT_ROOT = PROJECT_ROOT, _SESSION_ROOT
+    try:
+        return _read_pin(cfg)
+    finally:
+        PROJECT_ROOT = acting
 
 
 def _pins_root_inside_repo(cfg):
@@ -2488,7 +2715,7 @@ def _pipeline_guards(tool, inp, cmd) -> None:
     if lane:
         pin, pin_status, pin_file = None, "ignored", ""
     else:
-        pin, pin_status, pin_file = _read_pin(cfg)
+        pin, pin_status, pin_file = _session_pin(cfg)
     ticket = pin.get("ticket") if (pin and isinstance(pin.get("ticket"), dict)) else None
     mode = str((pin or {}).get("session_mode") or "").strip().lower()
     pinned_id = str((ticket or {}).get("id") or "").strip().upper()
@@ -2503,7 +2730,7 @@ def _pipeline_guards(tool, inp, cmd) -> None:
     if mutating and (pin_status in ("malformed", "mismatch")
                      or (pin_status == "expired" and mode == "ticket")):
         block(PIN_BROKEN_HELP.format(
-            status=pin_status, path=pin_file, root=PROJECT_ROOT))
+            status=pin_status, path=pin_file, root=_SESSION_ROOT))
 
     # ── scope-fence (risk/grader paths), scoped to PINNED agent sessions ────────
     if pin:
@@ -2625,9 +2852,10 @@ LOCAL_DISPATCH_HELP = (
 
 
 # ── Reading a shell command: the lexer ──────────────────────────────────────────
-# Ported 2026-12-24 from claude-project-kit (origin/main 804116d), word for word, for
-# the install guard below, which is its only reader in this file. (`_expand_path`, at the
-# end, has a second one: `_shell_call`, for the folder a call names.) `_shell_commands` is
+# Ported 2026-12-24 from claude-project-kit, word for word; its table of wrappers and
+# `find -exec` came on 2026-12-25 (the kit's PR #683). The install guard and the
+# commit-checkout guard below read through it. (`_expand_path`, at the end, has a third
+# reader: `_shell_call`, for the folder a call names.) `_shell_commands` is
 # a small quote-aware shell lexer: it drops comments, redirections (and their targets),
 # heredoc bodies and line continuations, splits on `;` `&&` `||` `|` `&` `(` `)` and
 # newlines only OUTSIDE quotes, and descends into `$(…)`, backticks, `sh -c '…'` and
@@ -2842,6 +3070,17 @@ def _shell_commands(cmd, depth=0):
     end_cmd()
 
     out.extend(cmds)
+    # `find … -exec <command> ;` runs the command it is given: read it as one of its own.
+    for words_ in cmds:
+        texts = [w[0] for w in words_]
+        k = _command_word_index(texts)
+        if k is None or texts[k].rsplit("/", 1)[-1] != "find":
+            continue
+        for m in range(k + 1, len(texts)):
+            if texts[m] in ("-exec", "-execdir", "-ok", "-okdir"):
+                end = next((e for e in range(m + 1, len(texts)) if texts[e] in (";", "+")),
+                           len(texts))
+                out.append(words_[m + 1:end])
     if depth < _LEX_MAX_DEPTH:
         for body in subs:
             out.extend(_shell_commands(body, depth + 1))
@@ -2852,7 +3091,7 @@ def _shell_commands(cmd, depth=0):
             if k is None:
                 continue
             head = texts[k].rsplit("/", 1)[-1]
-            if head in ("sh", "bash", "zsh", "dash", "ksh"):
+            if head in ("sh", "bash", "zsh", "dash", "ksh", "su"):
                 for m in range(k + 1, len(texts) - 1):
                     if texts[m] == "-c" or (texts[m].startswith("-") and not texts[m].startswith("--")
                                             and "c" in texts[m][1:]):
@@ -2863,53 +3102,69 @@ def _shell_commands(cmd, depth=0):
     return out
 
 
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_PREFIX_WORDS = frozenset({"command", "builtin", "exec", "nohup", "time", "env", "sudo",
-                           "!", "{", "}", "if", "then", "else", "elif", "do", "while",
-                           "until", "xargs"})
+# What stands before the word a command runs (lexer gaps closed 2026-12-24). A wrapper is
+# known by the last part of its path. Each names its options that take the NEXT word as their
+# value, and how many words of its own come before the command (`timeout 300 <command>`), so
+# neither is mistaken for the command and the command is never skipped as a value. An option
+# not listed takes one word. `NAME+=x` and `NAME[i]=x` are assignments too, and a name may
+# hold any letter (zsh takes `é=1` as one under a UTF-8 locale). Still not
+# followed: a wrapper not in this table (`flock`, `chrt`, `taskset`, `strace`, `parallel`), a
+# command a wrapper takes as ONE string (`env -S`, `watch`, `ssh`, `trap`, an alias) and a
+# function's body. Every guard that asks which word a command runs has those gaps.
+_ASSIGNMENT_RE = re.compile(r"^[^\W\d]\w*(?:\[[^\]]*\])?\+?=")
+_WRAPPERS = {
+    "command": ((), 0), "builtin": ((), 0), "nohup": ((), 0), "noglob": ((), 0),
+    "nocorrect": ((), 0), "coproc": ((), 0), "busybox": ((), 0), "setsid": ((), 0),
+    "exec": (("-a",), 0),
+    "time": (("-o", "-f", "--output", "--format"), 0),
+    "env": (("-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"), 0),
+    "sudo": (("-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U", "-D", "-R", "--user",
+              "--group", "--host", "--prompt", "--role", "--type", "--chdir", "--chroot",
+              "--other-user", "--close-from", "--command-timeout"), 0),
+    "doas": (("-u", "-C"), 0),
+    "xargs": (("-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a", "-J", "-R", "-S",
+               "--max-args", "--max-procs", "--max-chars", "--delimiter", "--arg-file",
+               "--process-slot-var"), 0),
+    "timeout": (("-s", "-k", "--signal", "--kill-after"), 1),
+    "nice": (("-n", "--adjustment"), 0),
+    "ionice": (("-c", "-n", "--class", "--classdata"), 0),
+    "caffeinate": (("-t", "-w"), 0),
+    "stdbuf": (("-i", "-o", "-e", "--input", "--output", "--error"), 0),
+    "arch": (("-arch", "-e", "-d"), 0),
+}
+_PREFIX_WORDS = frozenset(_WRAPPERS) | frozenset({
+    "!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"})
 
 
 def _command_word_index(texts):
     """Index of the word a simple command actually runs, past `VAR=x` assignments
-    and wrapper words (`env`, `command`, `sudo`, `time`, …), or None."""
+    and wrapper words (`env`, `command`, `sudo`, `timeout 300`, …), or None."""
     k = 0
     while k < len(texts):
         t = texts[k]
         if _ASSIGNMENT_RE.match(t):
             k += 1
             continue
-        if t in _PREFIX_WORDS:
+        name = t.rsplit("/", 1)[-1]
+        if name in _PREFIX_WORDS:
+            valued, own = _WRAPPERS.get(name, ((), 0))
             k += 1
             # a wrapper's own flags (`env -i`, `sudo -u x`) are not the command
             while k < len(texts) and texts[k].startswith("-"):
-                k += 2 if texts[k] in ("-u", "-g", "-C") else 1
+                k += 2 if texts[k] in valued else 1
+            k += own
             continue
         return k
     return None
 
 
 _PYTHON_WORD_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|pypy\d*)$")
-_WRAPPER_ARG_FLAGS = frozenset({"-u", "-g", "-C", "-S", "-P", "--unset", "--chdir",
-                                "--split-string", "--user", "--group"})
 
 
 def _run_word_index(texts):
-    """Index of the word a simple command runs: past `VAR=x` assignments and wrapper
-    words, including a wrapper named by its path (`/usr/bin/env`) and the flags that
-    take an argument (`env --unset M`). None when there is no such word."""
-    k = 0
-    while k < len(texts):
-        t = texts[k]
-        if _ASSIGNMENT_RE.match(t):
-            k += 1
-            continue
-        if t.rsplit("/", 1)[-1] in _PREFIX_WORDS:
-            k += 1
-            while k < len(texts) and texts[k].startswith("-"):
-                k += 2 if texts[k] in _WRAPPER_ARG_FLAGS else 1
-            continue
-        return k
-    return None
+    """Index of the word a simple command runs, or None. One reading for every guard: see
+    _command_word_index."""
+    return _command_word_index(texts)
 
 
 def _expand_path(text, base):
@@ -2949,7 +3204,8 @@ def _expand_path(text, base):
 #
 # Reads the RAW command through the shell lexer, so a grep pattern, a commit message or
 # an echo that only NAMES an install is one word of another command, never a command of
-# its own. Wrappers (`sudo`, `env`, `xargs`), `sh -c`, `$(…)`, `python -m pip` and
+# its own. Wrappers (`sudo`, `env`, `timeout 300`, … : _WRAPPERS), `find -exec`, `sh -c`,
+# `$(…)`, `python -m pip` and
 # `corepack <tool>` are followed. The directory an `npx` runs in is the folder the call
 # names for its shell (the app's terminal has a `cwd` of its own), else the payload's `cwd`
 # (the folder the session's shell is in), moved by each literal `cd` on the line. A
@@ -2961,17 +3217,14 @@ def _expand_path(text, base):
 # that word the flag belongs to what the command runs, so `npx cowsay --help` and
 # `uvx ruff --help` still fetch a package and run it, and are judged like any other.
 #
-# ONE DIFFERENCE FROM THE KIT'S GUARD. The table and the rest of the logic are the
-# kit's, unchanged. (There was another until TOD-203: this hook read the Bash tool only.
-# Now every shell rule here reads a command whichever tool carries it, see _shell_call.)
-#   1. `npx <name>` counts a package, or the project's own name or command, only in
-#      npm's LOCAL PREFIX: the first folder at or above the directory that holds a
-#      package.json or a node_modules. A command link in node_modules/.bin still
-#      counts in every folder above, because that is where npm itself looks. The kit
-#      counts all three in every folder above. A worktree nested inside the main
-#      checkout (.claude/worktrees/<name>) is its own prefix, so there the kit's rule
-#      allowed `npx <package>` for a package only the main checkout has installed, and
-#      npm asks the registry for it (measured with npm 10.9.8, 2026-12-24).
+# THE SAME AS THE KIT'S GUARD since 2026-12-25, line for line. It differed in two ways at
+# first. It read the Bash tool only, until TOD-203 (_shell_call). And `npx <name>` counted a
+# package, or the project's own name or command, only in npm's LOCAL PREFIX, the first folder
+# at or above the directory that holds a package.json or a node_modules, where the kit counted
+# them in every folder above. A worktree nested inside the main checkout
+# (.claude/worktrees/<name>) is its own prefix, so there the kit's rule allowed
+# `npx <package>` for a package only the main checkout has, and npm asks the registry for it
+# (measured with npm 10.9.8, 2026-12-24). The kit took this rule over in its PR #684.
 #
 # Advisory, like every Bash pattern guard here. These get past it: a tool named by a
 # variable (`$PM install x`; a variable in its path alone does not hide it,
@@ -2979,11 +3232,12 @@ def _expand_path(text, base):
 # a value flag this table does not know placed before the subcommand, a tool or a
 # subcommand this table does not list (`pip download`, `go run pkg@version`,
 # `deno run <url>`, a system package manager such as `apt-get`), a lockfile entry
-# written by hand and then installed with `npm ci`, and a command that another tool
-# carries where the hook does not look for one (_SHELL_TOOLS, above, says where). It
-# makes the ordinary path visible and the owner's. The layers that hold are review of
-# the lockfile diff, CI's own clean install, `ignore-scripts`, and a sandbox with a
-# network allowlist.
+# written by hand and then installed with `npm ci`, an install behind a wrapper that
+# _WRAPPERS does not list or inside a string another command runs (`flock`, `env -S`,
+# `watch`, `ssh`), and a command that another tool carries where the hook does not look
+# for one (_SHELL_TOOLS, above, says where). It makes the ordinary path visible and the
+# owner's. The layers that hold are review of the lockfile diff, CI's own clean install,
+# `ignore-scripts`, and a sandbox with a network allowlist.
 INSTALL_GUARD_ON = True     # a project whose sessions may add packages sets this False
 INSTALL_HELP = (
     "🔒 Blocked: `{what}` {why}. An install runs other people's code as this account, "
@@ -3343,8 +3597,97 @@ def _install_block(cmd, cwd):
     return ""
 
 
+# ── Commit-checkout guard: a commit is judged by the checkout it LANDS in ────────
+# Ported 2026-12-25 from claude-project-kit (KIT-237), lifted by name. It comes with the
+# session root above, and has to: once a desktop-app session is judged by its own worktree,
+# the branch guard sees that worktree's branch, and `cd <main checkout> && git commit` lands
+# on `main` under a branch name that passes. (Before, that session was judged as the main
+# checkout, so the same line was refused.) It also reads what the branch guard never could:
+# `git -C <dir> commit`, and the folder the app's terminal says it opens in.
+#
+# Each `git commit` on the line is judged by where it runs: the payload's `cwd` (or the
+# folder the call opens its shell in), moved by each literal `cd` or `pushd`, then the
+# commit's own `-C`. A worktree of THIS repository on main/master, or on a badly named
+# branch, is refused. Another repository and a detached HEAD are not judged, a folder the
+# hook cannot read (a variable, a substitution) is not either, and the hook process's own
+# cwd is never used.
+COMMIT_CHECKOUT_HELP = (
+    "This commit would land in `{checkout}`, {why}. Only your own worktree's branch "
+    "takes commits (docs/COLLABORATION.md). Commit there instead:\n"
+    "  git -C {root} commit -F <message-file>\n"
+    "The usual cause is a persisted `cd` into another checkout, or `git -C` aimed at "
+    "one. Prefer absolute paths to your own worktree over `cd`."
+)
+_GIT_ARG_OPTS = frozenset({"-c", "--git-dir", "--work-tree", "--namespace",
+                           "--config-env", "--super-prefix", "--exec-path"})
+
+
+def _git_in(dirpath, *args, timeout=3):
+    """stdout of a READ-ONLY git command run in `dirpath`, or None on any failure."""
+    try:
+        r = subprocess.run(["git", "-C", dirpath, *args], capture_output=True,
+                           text=True, timeout=timeout, env=_child_env())
+    except Exception:
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _commit_checkouts(cmd, cwd):
+    """Each directory a `git … commit` on this line runs in. It starts at the payload's
+    `cwd`, follows each literal `cd`/`pushd` on the line in order, then the commit's own
+    `-C` options. A word the hook cannot know (a `$VAR`, a substitution) drops that
+    commit, which is then not judged here."""
+    here = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    found = []
+    for words in _shell_commands(cmd):
+        texts = [w[0] for w in words]
+        k = _command_word_index(texts)
+        if k is None:
+            continue
+        head = texts[k].rsplit("/", 1)[-1]
+        if head in ("cd", "pushd"):
+            arg = next((w for w in words[k + 1:] if not w[0].startswith("-")), None)
+            here = None if arg is None or arg[1] else _expand_path(arg[0], here)
+            continue
+        if head != "git":
+            continue
+        d, j = here, k + 1
+        while j < len(words) and words[j][0].startswith("-"):
+            opt = words[j][0]
+            if opt == "-C" and j + 1 < len(words):
+                d = None if words[j + 1][1] else _expand_path(words[j + 1][0], d)
+                j += 2
+                continue
+            j += 2 if opt in _GIT_ARG_OPTS else 1
+        if d and j < len(words) and words[j][0] == "commit":
+            found.append(d)
+    return found
+
+
+def _checkout_block(d):
+    """The block message for a commit landing in checkout `d`, or "" when it may."""
+    top = _git_in(d, "rev-parse", "--show-toplevel")
+    if not top:
+        return ""
+    top = os.path.realpath(top)
+    common = _git_common_dir(top)
+    if not common or common != _git_common_dir(PROJECT_ROOT):
+        return ""                                   # another repository: never judged
+    branch = _git_in(top, "rev-parse", "--abbrev-ref", "HEAD") or ""
+    if branch in PROTECTED_BRANCHES:
+        why = "which is on `%s`, where commits are blocked" % branch
+    elif branch and branch != "HEAD" and not BRANCH_NAME_RE.match(branch):
+        why = "whose branch `%s` does not match `<type>/<short-kebab-desc>`" % branch
+    else:
+        return ""
+    return COMMIT_CHECKOUT_HELP.format(checkout=top, why=why, root=PROJECT_ROOT)
+
+
 def _dispatch(data):
     """All tool guards. Runs inside the fail-closed boundary (see module docstring)."""
+    global PROJECT_ROOT
+    # The checkout this session is acting in, from THIS payload: see _resolve_root.
+    PROJECT_ROOT = _resolve_root(data)
     tool = data.get("tool_name", "")
     inp = data.get("tool_input", {})
     # The shell command this call carries, whatever the tool is called, and the folder it says
@@ -3375,28 +3718,39 @@ def _dispatch(data):
                 )
             except Exception:
                 _suggested = os.path.join(PROJECT_ROOT, "<same-relative-path>")
-            block(CROSS_WORKTREE_HELP.format(owner=_owner, here=PROJECT_ROOT, suggested=_suggested))
+            block(CROSS_WORKTREE_HELP.format(owner=_owner, here=PROJECT_ROOT, suggested=_suggested)
+                  + _ROOT_NOTE)
 
     # ── Branch guards ───────────────────────────────────────────────────────────
     if tool in ("Edit", "Write") and _in_project(inp.get("file_path", "")):
         branch = _current_branch()
         if branch in PROTECTED_BRANCHES:
-            block(BRANCH_HELP.format(branch=branch))
+            block(BRANCH_HELP.format(branch=branch) + _ROOT_NOTE)
         elif branch and not BRANCH_NAME_RE.match(branch):
-            block(BRANCH_NAME_HELP.format(branch=branch))
+            block(BRANCH_NAME_HELP.format(branch=branch) + _ROOT_NOTE)
 
     # _strip_prose site 2 of 4: a commit message quoting "git commit" (or a PR body
     # quoting a filename) is prose, not a second operation.
     if cmd is not None and re.search(r"\bgit\s+commit\b", _strip_prose(cmd)):
         branch = _current_branch()
         if branch in PROTECTED_BRANCHES:
-            block(BRANCH_HELP.format(branch=branch))
+            block(BRANCH_HELP.format(branch=branch) + _ROOT_NOTE)
         elif branch and not BRANCH_NAME_RE.match(branch):
-            block(BRANCH_NAME_HELP.format(branch=branch))
+            block(BRANCH_NAME_HELP.format(branch=branch) + _ROOT_NOTE)
         elif _has_upstream():
             merged = _merged_pr_info(branch)
             if merged:
                 block(MERGED_PR_HELP.format(branch=branch, number=merged["number"]))
+
+    # ── Commit-checkout guard (KIT-237) ─────────────────────────────────────────
+    # The branch guard above judges the session's own branch. This judges the checkout each
+    # commit on the line lands in, from the folder the call opens its shell in or the
+    # payload's `cwd`, any `cd`/`pushd` and the commit's own `git -C`.
+    if cmd is not None and "commit" in cmd:
+        for _d in _commit_checkouts(cmd, cmd_dir or data.get("cwd")):
+            _why = _checkout_block(_d)
+            if _why:
+                block(_why)
 
     # ── Bash, and any other call that carries a shell command ───────────────────
     if cmd is not None:

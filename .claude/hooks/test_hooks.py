@@ -20,9 +20,9 @@ Two execution modes per case:
     THIS repo's hook directly;
   * anything whose verdict depends on repo STATE — branch guard, branch-naming
     guard, merged-PR guard, cross-worktree guard, self-edit guard — runs against a
-    COPY of the hook inside a throwaway git repo. The hook derives PROJECT_ROOT
-    from its own __file__, so a copy at <sandbox>/.claude/hooks/pre-tool-use.py
-    anchors every guard on the sandbox. That keeps the battery deterministic in CI
+    COPY of the hook inside a throwaway git repo. The hook anchors on
+    CLAUDE_PROJECT_DIR, so run_hook_proc points that at the sandbox the copy sits
+    in, and every guard judges the sandbox. That keeps the battery deterministic in CI
     (checkouts there are detached-HEAD, which is neither `main` nor a legal branch
     name) and independent of whatever branch the developer is on.
 
@@ -76,6 +76,11 @@ STOP_HOOK = (os.environ.get("TODOCLAW_STOP_HOOK_UNDER_TEST")
              or os.environ.get("STOP_HOOK_UNDER_TEST")
              or os.path.join(HOOKS_DIR, "stop-pr-check.py"))
 
+# The hook anchors on CLAUDE_PROJECT_DIR. A case that inherited one from the caller's
+# environment would be judged against that checkout, so the battery drops it here, and
+# run_hook_proc sets it to the checkout each hook copy sits in.
+os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
 BLOCK, ALLOW = True, False
 
 # ── secret-shaped strings, assembled so no literal ever exists in this file ──
@@ -122,14 +127,15 @@ def notebook(p):
 def at(payload, cwd):
     """Set the payload's `cwd`: the folder the session's shell is in, which Claude Code
     sends with every call and a persisted `cd` moves. Not the hook PROCESS's cwd (a
-    case's sixth element). The install guard judges `npx <tool>` there."""
+    case's sixth element). The install guard judges `npx <tool>` there, and the
+    commit-checkout guard a commit."""
     return {**payload, "cwd": cwd}
 
 
 def _session_cwd_for(hook_path):
-    """The checkout a hook copy lives in — PROJECT_ROOT as the hook itself computes
-    it (three levels up from .claude/hooks/<file>). Used as the run's cwd so the
-    hook's `gh`/`git` subprocesses see the same repo they would in production."""
+    """The checkout a hook copy lives in, three levels up from .claude/hooks/<file>.
+    settings.json runs the hook from CLAUDE_PROJECT_DIR, so this is a run's default
+    for that variable, and for the cwd."""
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(hook_path))))
 
 
@@ -140,6 +146,7 @@ def run_hook_proc(payload, hook_path=HOOK, raw_stdin=None, env=None, cwd=None):
     if env is None:
         env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_CONFIG_SYSTEM": os.devnull}
+    env = {"CLAUDE_PROJECT_DIR": session_root, **env}      # a case may name another
     return subprocess.run(
         [sys.executable, hook_path],
         input=stdin,
@@ -176,6 +183,14 @@ def check_reason_on_stderr(name, payload, needle, hook_path=HOOK, env=None, cwd=
     verdict = "PASS" if ok else "FAIL"
     print(f"[{verdict}] {name}  (want exit 2 + reason on stderr, not stdout)")
     return 0 if ok else 1
+
+
+def check_message_end(name, payload, end, hook_path=HOOK, env=None, cwd=None):
+    """A blocked call whose message ends the way its guard ends it, with nothing added after.
+    Returns 0 on pass, 1 on fail."""
+    r = run_hook_proc(payload, hook_path=hook_path, env=env, cwd=cwd)
+    ok = r.returncode == 2 and r.stderr.rstrip().endswith(end)
+    return _say(name, ok, "" if ok else f" (exit {r.returncode}, ends {r.stderr[-60:]!r})")
 
 
 def run_stop_hook(payload, hook_path, raw_stdin=None, env=None):
@@ -570,6 +585,43 @@ def make_worktree_sandbox():
     sibling = root + "-sibling"
     _git(root, "worktree", "add", "-q", "-b", "feat/sibling", sibling)
     return root, hook_copy, sibling
+
+
+# ── the desktop app's session layout (KIT-214) ───────────────────────────────
+# The desktop app hands hooks CLAUDE_PROJECT_DIR = the repository's MAIN checkout while the
+# session runs in a worktree. So the hooks load from the main checkout, and the one value that
+# names the session's worktree and that the model cannot move is the payload's
+# `transcript_path`: ~/.claude/projects/<launch dir, non-alphanumerics → "-">/<session>.jsonl.
+TX_BASE = os.path.join(tempfile.gettempdir(), "hook-battery-projects")
+
+
+def tx(launch_dir, session="battery-session"):
+    """The transcript path the harness would give a session launched in launch_dir."""
+    return os.path.join(TX_BASE, re.sub(r"[^a-zA-Z0-9]", "-", launch_dir), session + ".jsonl")
+
+
+def desk(payload, launch_dir, session="battery-session"):
+    """Mark a payload as coming from a desktop session launched in launch_dir."""
+    return {**payload, "transcript_path": tx(launch_dir, session)}
+
+
+def make_desktop_sandbox(extra_worktree_suffix=None):
+    """The 2.1.286+ desktop layout: the main checkout on `main` holds the hooks and is
+    CLAUDE_PROJECT_DIR; the session works in a linked worktree on a feature branch.
+    Also a codename worktree (naming guard) and, optionally, a worktree whose path
+    sanitizes to the SAME transcript folder name as the session's (ambiguity case).
+    Returns (main_root, pre_hook, stop_hook, wt, codename_wt, env)."""
+    root, hook_copy = make_sandbox("main")
+    wt = root + "-desk"
+    _git(root, "worktree", "add", "-q", "-b", "feat/desktop", wt)
+    codename_wt = root + "-deskcode"
+    _git(root, "worktree", "add", "-q", "-b", "claude/desk-codename-ab12", codename_wt)
+    if extra_worktree_suffix:
+        _git(root, "worktree", "add", "-q", "-b", "feat/collide", root + extra_worktree_suffix)
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": root,
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    stop_copy = os.path.join(root, ".claude", "hooks", "stop-pr-check.py")
+    return root, hook_copy, stop_copy, wt, codename_wt, env
 
 
 def make_stop_sandbox(list_json, view_json):
@@ -1497,14 +1549,12 @@ def _pl_pin(root, **over):
 # line (an older one) is copied unchanged.
 SYSTEM_MARKER_LINE = 'LANE_MARKER_SYSTEM_DIR = "/etc/claude-pipeline/dispatched-lane"'
 _PL_SYSDIRS = {}      # hook copy → the folder standing in for the system marker folder
-_PL_TMP = []          # extra temp folders the pipeline sandboxes made, removed at the end
 
 
 def _install_hook_copy(hook_copy):
     """Copy HOOK to `hook_copy`, its system marker folder pointed at a fresh temp one
     (which does not exist yet: a case creates it). Returns that folder."""
     sysroot = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-etc-"))
-    _PL_TMP.append(sysroot)
     sysdir = os.path.join(sysroot, "claude-pipeline", "dispatched-lane")
     with open(HOOK) as fh:
         src = fh.read()
@@ -1601,9 +1651,9 @@ def make_pipeline_sandbox(branch=PL_BRANCH, pin="default", cfg_over=None,
 
 def sub(payload):
     """Mark a payload as coming from a SUBAGENT (the CLI sets `agent_id` only for
-    those). This hook anchors PROJECT_ROOT on its own file, never the cwd, so a
-    subagent acting from a sibling worktree is still judged as the session it
-    belongs to; the cases that use this pin that down (KIT-241)."""
+    those). The hook widens the root to the worktree such a call acts in, by its `cwd`,
+    so this flag is the difference between a subagent in its own worktree and a main
+    session that ran a persisted `cd`. The ticket and the pin stay the session's."""
     return {**payload, "agent_id": "agent_battery"}
 
 
@@ -1690,7 +1740,6 @@ def fake_git_env():
     real git for everything else: output a failed command printed must not count."""
     real = shutil.which("git")
     bindir = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-fakegit-"))
-    _PL_TMP.append(bindir)
     with open(os.path.join(bindir, "git"), "w") as f:
         f.write("#!/bin/sh\n"
                 "for a in \"$@\"; do\n"
@@ -1724,6 +1773,47 @@ def main():
     open_root, open_hook, open_env = make_pr_sandbox(
         "echo '{\"state\":\"OPEN\",\"number\":7}'")
     gherr_root, gherr_hook, gherr_env = make_pr_sandbox("exit 1")
+
+    # ── the session's root (KIT-214, KIT-242): desktop-app worktrees and subagents ──
+    # The desktop layout: the hook and CLAUDE_PROJECT_DIR are the main checkout's, which is
+    # on `main`; the session works in a linked worktree. `amb` has a second worktree whose
+    # path comes down to the same transcript folder name; in `gone` the session's worktree
+    # was deleted from disk and git still lists it.
+    desk_root, desk_hook, _desk_stop, desk_wt, desk_code, desk_env = make_desktop_sandbox()
+    amb_root, amb_hook, _amb_stop, amb_wt, _amb_code, amb_env = make_desktop_sandbox(
+        extra_worktree_suffix=".desk")
+    gone_root, gone_hook, _gone_stop, gone_wt, _gone_code, gone_env = make_desktop_sandbox()
+    shutil.rmtree(gone_wt)
+    # A subagent of a session in `wt_root`: the hook file and CLAUDE_PROJECT_DIR are its
+    # parent's, and the cwd each case passes is where it acts.
+    wt_codename = wt_root + "-codename"
+    _git(wt_root, "worktree", "add", "-q", "-b", "claude/wt-codename-ab12", wt_codename)
+    subagent_env = {**_git_env(), "CLAUDE_PROJECT_DIR": wt_root}
+    # A desktop session's subagents. The harness gives an isolated one a worktree of its own
+    # on `worktree-agent-<id>`, files its transcript BELOW the session's own folder, and
+    # starts the hook process in the main checkout; the payload's `cwd` says where it works.
+    agent_wt = desk_root + "-agent"
+    _git(desk_root, "worktree", "add", "-q", "-b", "feat/agent-probe", agent_wt)
+    agent_raw_wt = desk_root + "-agentraw"
+    _git(desk_root, "worktree", "add", "-q", "-b", "worktree-agent-ab12", agent_raw_wt)
+
+    def subdesk(payload, cwd, agent=True, launch=None, below="subagents"):
+        """A desktop subagent's payload: its transcript in the folder `below` the one of the
+        session launched in `launch` (default desk_wt), its `cwd` naming where it works.
+        agent=False drops `agent_id`: a MAIN session with the same `cwd`."""
+        p = {**payload, "cwd": cwd, "transcript_path": os.path.join(
+            tx(launch or desk_wt)[:-len(".jsonl")], below, "agent-ab12.jsonl")}
+        return sub(p) if agent else p
+    # Two worktrees with no branch name to judge: a detached HEAD, and a branch not born yet.
+    desk_detached, desk_unborn = desk_root + "-detached", desk_root + "-unborn"
+    _git(desk_root, "worktree", "add", "-q", "--detach", desk_detached)
+    _git(desk_root, "worktree", "add", "-q", "--detach", desk_unborn)
+    _git(desk_unborn, "checkout", "-q", "--orphan", "Not_A_Legal_Name")
+    # Another repository, on a feature branch; and one on its own `main`, which commits there
+    # by design. The root must never follow a cwd into either, and the commit guard must
+    # never judge them.
+    unrelated_root, _unrelated_hook = make_sandbox("feat/unrelated")
+    ops_main_root, _ops_main_hook = make_sandbox("main")
 
     # ── Stop-hook sandboxes (TOD-118) ────────────────────────────────────────
     stop_nopr_root, stop_nopr, stop_nopr_env = make_stop_sandbox("[]", "{}")
@@ -1905,18 +1995,6 @@ def main():
     acct_launch["none"] = make_account_launcher(pl_acct, None, "none")
     nopin_noacct = make_account_launcher(pl_nopin, None, "none")
     lane_home_env = {**_git_env(), "HOME": lane_fakehome}
-    lane_cleanup = [
-        pl_lane_root, pl_lane_pins, os.path.dirname(pl_laneown_root), pl_laneown_pins,
-        pl_laneother_root, pl_laneother_pins,
-        os.path.dirname(pl_laneteam_root), pl_laneteam_pins,
-        os.path.dirname(os.path.dirname(pl_lanemulti_root)), pl_lanemulti_pins,
-        os.path.dirname(os.path.dirname(os.path.dirname(pl_lanedeep_root))),
-        pl_lanedeep_pins, pl_lanemoved_root, pl_lanemoved_pins,
-        pl_lanedel_root, pl_lanedel_pins, pl_laneadopt_root, pl_laneadopt_pins,
-        pl_adopt_root, pl_adopt_pins, pl_laneloop_root, pl_laneloop_pins,
-        pl_lanefile_root, pl_lanefile_pins, pl_laneshut_root, pl_laneshut_pins,
-        pl_acct_root, pl_acct_pins, lane_fakehome, *acct_homes.values(),
-    ]
     # ── KIT-241, second review ────────────────────────────────────────────────
     # The marker's SYSTEM path, /etc/claude-pipeline/dispatched-lane/<account> (the
     # kit's card CK-10): folders root owns all the way down, so the role account
@@ -1992,7 +2070,6 @@ def main():
     pl_relpins_root, pl_relpins, pl_relpins_pins = make_pipeline_sandbox(
         pin=None, cfg_over={"dispatch": {"pinsRoot": "relative/pins"}})
     nongit_dir = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-nongit-"))
-    _PL_TMP.append(nongit_dir)
     # A committed delivery.json that is present but empty, the working copy moved
     # aside: BROKEN, and not reported as an adoption copy at HEAD.
     pl_blank_root, pl_blank, pl_blank_pins = make_pipeline_sandbox(
@@ -2009,7 +2086,6 @@ def main():
     # KIT-240's env file, planted for the next session: git's environment is the
     # session's to set, and every git read the hook made used to inherit it.
     envplant = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-envplant-"))
-    _PL_TMP.append(envplant)
     _git(envplant, "init", "-q", "empty")
     os.makedirs(os.path.join(envplant, "objects"))
     _pl_write(envplant, "home/.gitconfig", "[[[ not a config\n")
@@ -2043,23 +2119,34 @@ def main():
         e.update(var)
         return e
 
-    r2_cleanup = [
-        pl_sys_root, pl_sys_pins, os.path.dirname(pl_sysown_root), pl_sysown_pins,
-        pl_sysother_root, pl_sysother_pins, pl_sysdangle_root, pl_sysdangle_pins,
-        pl_sysloop_root, pl_sysloop_pins, pl_sysfile_root, pl_sysfile_pins,
-        pl_lanedangle_root, pl_lanedangle_pins,
-        os.path.dirname(pl_forgemaint_root), pl_forgemaint_pins,
-        os.path.dirname(pl_forgeticket_root), pl_forgeticket_pins,
-        pl_sysforge_root, pl_sysforge_pins,
-        os.path.dirname(pl_laneretry_root), pl_laneretry_pins,
-        os.path.dirname(os.path.dirname(pl_lanenest_root)), pl_lanenest_pins,
-        os.path.dirname(pl_planown_root), pl_planown_pins,
-        pl_hex_root, pl_hex_pins, pl_hexnopin_root, pl_hexnopin_pins,
-        pl_hexlbl_root, pl_hexlbl_pins, os.path.dirname(pl_hexlane_root), pl_hexlane_pins,
-        pl_hexup_root, pl_hexup_pins,
-        pl_relpins_root, pl_relpins_pins, pl_blank_root, pl_blank_pins,
-        tree_root, fakegit_root, mergedgd_root,
-    ]
+    # ── the session's root, for what a dispatcher binds: a ticket and a pin ───────
+    # A pinned session's subagents, each in a worktree of its own: one on a branch that
+    # carries the ticket, one on a branch that does not.
+    pl_agent, pl_agent_off = pl_root + "-agent", pl_root + "-agentoff"
+    _git(pl_root, "worktree", "add", "-q", "-b", "feat/tod-123-part-two", pl_agent, "main")
+    _git(pl_root, "worktree", "add", "-q", "-b", "feat/something-else", pl_agent_off, "main")
+    # A desktop session in a PINNED worktree: the hook runs from a main checkout that no pin
+    # names, and the pin is the worktree's.
+    pl_dt_root, pl_dt, pl_dt_pins = make_pipeline_sandbox(branch="feat/main-checkout", pin=None)
+    pl_dt_wt, pl_dt_agent = pl_dt_root + "-desk", pl_dt_root + "-deskagent"
+    _git(pl_dt_root, "worktree", "add", "-q", "-b", PL_BRANCH, pl_dt_wt, "main")
+    _git(pl_dt_root, "worktree", "add", "-q", "-b", "feat/tod-123-part-two", pl_dt_agent, "main")
+    _pl_write(pl_dt_pins, hashlib.sha256(pl_dt_wt.encode("utf-8")).hexdigest()[:16] + ".json",
+              json.dumps(_pl_pin(pl_dt_wt)))
+    # …and one whose pin has lapsed.
+    pl_dtx_root, pl_dtx, pl_dtx_pins = make_pipeline_sandbox(branch="feat/main-checkout", pin=None)
+    pl_dtx_wt = pl_dtx_root + "-desk"
+    _git(pl_dtx_root, "worktree", "add", "-q", "-b", PL_BRANCH, pl_dtx_wt, "main")
+    _pl_write(pl_dtx_pins, hashlib.sha256(pl_dtx_wt.encode("utf-8")).hexdigest()[:16] + ".json",
+              json.dumps(_pl_pin(pl_dtx_wt, expires_at="2020-01-01T00:00:00Z")))
+    # The dispatcher's lane with the hook in a main checkout: the ticket is the one the
+    # session's own worktree folder is named after, for its subagents too.
+    pl_dl_root, pl_dl, pl_dl_pins = make_pipeline_sandbox(
+        pin=None, lane_marker=True, root_name="app")
+    pl_dl_wt = os.path.join(os.path.dirname(pl_dl_root), "TOD-123")
+    pl_dl_other = os.path.join(os.path.dirname(pl_dl_root), "TOD-456")
+    _git(pl_dl_root, "worktree", "add", "-q", "-b", "feat/tod-123-own", pl_dl_wt, "main")
+    _git(pl_dl_root, "worktree", "add", "-q", "-b", "feat/tod-456-other", pl_dl_other, "main")
 
     # ── install-guard fixtures ────────────────────────────────────────────────
     # A project that already has one tool (node_modules/.bin/vitest), one package with
@@ -2088,7 +2175,6 @@ def main():
     os.makedirs(os.path.join(tools_root, "vendor", "node_modules"))
     # …and a folder that has no tool at all.
     bare_root = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-bare-"))
-    _PL_TMP.extend([tools_root, bare_root])
     # …and the hook run with the account database answering a home of the battery's own,
     # for the `cd ~` cases (see make_account_launcher): the project that has vitest, the
     # folder that has nothing, and no entry at all.
@@ -2281,6 +2367,405 @@ def main():
         # of its scratchpad, ~/.claude memory, or /tmp.
         ("Write OUTSIDE any worktree allowed (scratchpad/tmp)",
          write("/tmp/scratch/x.ts", "x"), ALLOW, wt_hook),
+
+        # ── the session root is CLAUDE_PROJECT_DIR, widened to the cwd's
+        #    worktree ONLY for a genuine subagent (payload carries `agent_id`) whose
+        #    cwd shares a --git-common-dir with the anchor. A subagent in its own SDK
+        #    worktree must not be false-blocked in it; a MAIN session must never be
+        #    able to move the root by cd-ing, because the hook is spawned with the
+        #    current session cwd and a persisted `cd` moves it.
+        #    (hook file + env root = wt_root, the PARENT; acting session = cwd.)
+        ("subagent Write into its OWN worktree allowed (session-root fix)",
+         sub(write(os.path.join(wt_sibling, "src/x.ts"), "x")), ALLOW, wt_hook,
+         subagent_env, wt_sibling),
+        ("subagent Edit in its OWN worktree allowed (session-root fix)",
+         sub(edit(os.path.join(wt_sibling, "src/x.ts"), "x")), ALLOW, wt_hook,
+         subagent_env, wt_sibling),
+        ("subagent Write into the PARENT checkout still blocked (intent intact)",
+         sub(write(os.path.join(wt_root, "src/x.ts"), "x")), BLOCK, wt_hook,
+         subagent_env, wt_sibling),
+        ("cwd outside any git repo falls back to CLAUDE_PROJECT_DIR (still blocks)",
+         sub(write(os.path.join(wt_sibling, "src/x.ts"), "x")), BLOCK, wt_hook,
+         subagent_env, nongit_dir),
+        ("branch guard follows the ACTING session: git commit in codename worktree blocked",
+         sub(bash("git commit -F /tmp/msg.txt")), BLOCK, wt_hook,
+         subagent_env, wt_codename),
+
+        # ── …and the OTHER direction: cwd must never WIDEN the guards for a
+        #    main session, nor reach outside this repo's worktrees. Each of these
+        #    passes on the pre-fix hook and FAILED on the cwd-derived-root draft.
+        ("MAIN session cannot cd into a sibling worktree to unblock it (no agent_id)",
+         write(os.path.join(wt_sibling, "src/x.ts"), "x"), BLOCK, wt_hook,
+         subagent_env, wt_sibling),
+        ("MAIN session cannot cd into a sibling worktree to unblock commits",
+         bash("git commit -F /tmp/msg.txt"), BLOCK, main_hook,
+         None, wt_sibling),
+        ("cwd in an UNRELATED repo cannot disarm the main-branch edit guard",
+         sub(edit(os.path.join(main_root, "src/app.ts"), "x")), BLOCK, main_hook,
+         {**os.environ, "CLAUDE_PROJECT_DIR": main_root,
+          "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+         unrelated_root),
+        ("cwd in an UNRELATED repo cannot disarm the commit guard",
+         sub(bash("git commit -F /tmp/msg.txt")), BLOCK, main_hook,
+         {**os.environ, "CLAUDE_PROJECT_DIR": main_root,
+          "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+         unrelated_root),
+        ("cwd in an UNRELATED repo cannot disarm the cross-worktree guard",
+         sub(write(os.path.join(wt_sibling, "src/x.ts"), "x")), BLOCK, wt_hook,
+         subagent_env, unrelated_root),
+
+        # ── KIT-242: a subagent widens from the payload's `cwd`, never the hook
+        #    process's. The desktop app starts every hook in the main checkout, so the
+        #    process cwd named it for every subagent. Each case starts the hook there.
+        ("isolated subagent writes in its OWN worktree, hook started in main (KIT-242)",
+         subdesk(write(os.path.join(agent_wt, "src/x.ts"), "x"), agent_wt), ALLOW,
+         desk_hook, desk_env, desk_root),
+        ("isolated subagent commits in its OWN worktree, hook started in main",
+         subdesk(bash("git commit -F /tmp/msg.txt"), agent_wt), ALLOW,
+         desk_hook, desk_env, desk_root),
+        ("subagent sharing its parent's worktree writes there, hook started in main",
+         subdesk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_wt), ALLOW,
+         desk_hook, desk_env, desk_root),
+        ("isolated subagent's Write into the MAIN checkout still blocked",
+         subdesk(write(os.path.join(desk_root, "src/x.ts"), "x"), agent_wt), BLOCK,
+         desk_hook, desk_env, desk_root),
+        ("isolated subagent on the harness's worktree-agent branch still blocked (naming)",
+         subdesk(write(os.path.join(agent_raw_wt, "src/x.ts"), "x"), agent_raw_wt), BLOCK,
+         desk_hook, desk_env, desk_root),
+        ("a subagent `cwd` in an UNRELATED repo does not widen the root",
+         subdesk(write(os.path.join(agent_wt, "src/x.ts"), "x"), unrelated_root), BLOCK,
+         desk_hook, desk_env, desk_root),
+        ("a MAIN session's payload `cwd` never widens the root (no agent_id)",
+         subdesk(write(os.path.join(agent_wt, "src/x.ts"), "x"), agent_wt, agent=False),
+         BLOCK, desk_hook, desk_env, desk_root),
+
+        # ── KIT-214: a desktop worktree session (CLAUDE_PROJECT_DIR = the main
+        #    checkout on `main`, hooks loaded from there) is judged by the worktree its
+        #    TRANSCRIPT FOLDER names — one of this repo's own worktrees, exactly one
+        #    match, or the anchor as before. The first two FAILED on the pre-fix hook:
+        #    every desktop session was "cross-worktree" and "on main".
+        ("desktop session: Write into its OWN worktree allowed (KIT-214)",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_wt), ALLOW, desk_hook,
+         desk_env, desk_wt),
+        ("desktop session: git commit in its OWN worktree allowed (KIT-214)",
+         desk(bash("git commit -F /tmp/msg.txt"), desk_wt), ALLOW, desk_hook,
+         desk_env, desk_wt),
+        ("desktop session: Write into the MAIN checkout still blocked",
+         desk(write(os.path.join(desk_root, "src/x.ts"), "x"), desk_wt), BLOCK, desk_hook,
+         desk_env, desk_wt),
+        ("desktop session: Write into a SIBLING worktree still blocked",
+         desk(write(os.path.join(desk_code, "src/x.ts"), "x"), desk_wt), BLOCK, desk_hook,
+         desk_env, desk_wt),
+        ("desktop session on a claude/<codename> worktree: commit still blocked (naming)",
+         desk(bash("git commit -F /tmp/msg.txt"), desk_code), BLOCK, desk_hook,
+         desk_env, desk_code),
+        ("desktop session: a cd into the main checkout does not move the root",
+         desk(write(os.path.join(desk_root, "src/x.ts"), "x"), desk_wt), BLOCK, desk_hook,
+         desk_env, desk_root),
+        ("desktop session: after a cd, its own worktree is still its root",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_wt), ALLOW, desk_hook,
+         desk_env, desk_root),
+        ("transcript naming the MAIN checkout keeps the anchor (worktree Write blocked)",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_root), BLOCK, desk_hook,
+         desk_env, desk_wt),
+        ("no transcript_path keeps the anchor (worktree Write blocked)",
+         write(os.path.join(desk_wt, "src/x.ts"), "x"), BLOCK, desk_hook,
+         desk_env, desk_wt),
+        ("transcript of an UNRELATED repo's checkout keeps the anchor",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), unrelated_root), BLOCK,
+         desk_hook, desk_env, desk_wt),
+        ("transcript folder matching TWO worktrees keeps the anchor (ambiguous)",
+         desk(write(os.path.join(amb_wt, "src/x.ts"), "x"), amb_wt), BLOCK, amb_hook,
+         amb_env, amb_wt),
+        # …and BOTH colliding worktrees stay blocked, so a resolver that picked either
+        # one (rather than refusing the ambiguity) fails one of these two every time.
+        ("ambiguous transcript folder: the OTHER colliding worktree is blocked too",
+         desk(write(os.path.join(amb_root + ".desk", "src/x.ts"), "x"), amb_wt), BLOCK,
+         amb_hook, amb_env, amb_wt),
+        ("transcript folder over the harness's 200-char limit keeps the anchor",
+         {**write(os.path.join(desk_wt, "src/x.ts"), "x"),
+          "transcript_path": os.path.join(TX_BASE, "x" * 230, "s.jsonl")}, BLOCK,
+         desk_hook, desk_env, desk_wt),
+        ("transcript naming a DELETED (still listed) worktree keeps the anchor",
+         desk(write(os.path.join(gone_wt, "src/x.ts"), "x"), gone_wt), BLOCK, gone_hook,
+         gone_env, gone_root),
+        ("a subagent outside any repo falls back to the SESSION's worktree, not main",
+         sub(desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_wt)), ALLOW,
+         desk_hook, desk_env, nongit_dir),
+
+        # ── KIT-237: a commit is judged by the checkout it lands in ──────────────
+        # The session root is the desktop worktree (feat/desktop); desk_root is the main
+        # checkout, on `main`. Each spelling below lands a commit there, or in a worktree
+        # on a codename branch, and is blocked; the session root's own check is unchanged.
+        ("commit via git -C into the MAIN checkout blocked (KIT-237)",
+         desk(at(bash(f"git -C {desk_root} commit -F /tmp/msg.txt"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit via git -C into the MAIN checkout behind `timeout 60` blocked (a wrapper)",
+         desk(at(bash(f"timeout 60 git -C {desk_root} commit -F /tmp/msg.txt"), desk_wt),
+              desk_wt), BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit via git -C into a folder of the MAIN checkout blocked",
+         desk(at(bash(f"git -C {desk_root}/.claude commit -m x"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit via a relative git -C into the MAIN checkout blocked",
+         desk(at(bash(f"git -C ../{os.path.basename(desk_root)} commit -m x"), desk_wt),
+              desk_wt), BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit after a cd into the MAIN checkout on the same line blocked",
+         desk(at(bash(f"cd {desk_root} && git commit -F /tmp/msg.txt"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit after a pushd into the MAIN checkout blocked",
+         desk(at(bash(f"pushd {desk_root} >/dev/null; git commit -m x"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit after a persisted cd (the payload's cwd) into the MAIN checkout blocked",
+         desk(at(bash("git commit -F /tmp/msg.txt"), desk_root), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit via git -C into a sibling worktree on a codename branch blocked (naming)",
+         desk(at(bash(f"git -C {desk_code} commit -m x"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        # allow: the hook PROCESS cwd is never read (the desktop app starts hooks in the
+        # main checkout); a -C back into the session's own worktree; another repository.
+        ("the hook process starting in the MAIN checkout is not judged (desktop app)",
+         desk(at(bash("git commit -F /tmp/msg.txt"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_root),
+        ("commit via git -C into its OWN worktree from a cwd in the main checkout allowed",
+         desk(at(bash(f"git -C {desk_wt} commit -m x"), desk_root), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("commit via git -C into ANOTHER repository on its main allowed (the ops repo)",
+         desk(at(bash(f"git -C {ops_main_root} commit -m x"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("commit with the payload's cwd in ANOTHER repository on its main allowed",
+         desk(at(bash("git commit -m x"), ops_main_root), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("a cd into the MAIN checkout with no commit on the line allowed",
+         desk(at(bash(f"cd {desk_root} && git status"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        # KIT-984: the same commit by another tool. Monitor starts where the session is (the
+        # payload's `cwd`); the app's terminal starts where its own `cwd` says, and the two
+        # rules that read a folder start there too.
+        ("a commit by Monitor from a session standing in the MAIN checkout blocked",
+         desk(at(monitor("git commit -F /tmp/msg.txt"), desk_root), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("…and a `cwd` Monitor has no field for moves nothing, blocked",
+         desk(at({"tool_name": "Monitor", "tool_input": {
+             "command": "git commit -m x", "cwd": desk_wt}}, desk_root), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("a commit by the app's terminal, opened in the MAIN checkout, blocked",
+         desk(at(terminal("git commit -F /tmp/msg.txt", cwd=desk_root), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("…and opened there by a relative path, blocked",
+         desk(at(terminal("git commit -m x", cwd=f"../{os.path.basename(desk_root)}"), desk_wt),
+              desk_wt), BLOCK, desk_hook, desk_env, desk_wt),
+        ("…and a folder that is not there leaves the session's own, blocked",
+         desk(at(terminal("git commit -m x", cwd="/x/nowhere"), desk_root), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("a commit by a shell tool it has never heard of, opened there, blocked",
+         desk(at(unheard_of("git commit -m x", workingDirectory=desk_root), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("a commit by the app's terminal, opened in the session's OWN worktree, allowed",
+         desk(at(terminal("git commit -F /tmp/msg.txt", cwd=desk_wt), desk_root), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+
+        # ── the root, where this hook differs from the kit's ─────────────────────
+        # A subagent's transcript sits below the session's folder: directly, or two folders
+        # further down for a workflow's. The session is still the one launched in desk_wt.
+        ("a subagent outside any repo is the SESSION's, by a transcript below its folder",
+         subdesk(write(os.path.join(desk_wt, "src/x.ts"), "x"), nongit_dir), ALLOW,
+         desk_hook, desk_env, desk_root),
+        ("…and by a workflow's transcript, two folders further down",
+         subdesk(write(os.path.join(desk_wt, "src/x.ts"), "x"), nongit_dir,
+                 below="subagents/workflows/wf_ab12"), ALLOW, desk_hook, desk_env, desk_root),
+        ("…and that session's Write into the main checkout is still blocked",
+         subdesk(write(os.path.join(desk_root, "src/x.ts"), "x"), nongit_dir), BLOCK,
+         desk_hook, desk_env, desk_root),
+        # git's environment is the session's to set (KIT-240), and this look-up asks git too.
+        ("git env: GIT_DIR planted: a desktop session is still found in its own worktree",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_wt), ALLOW, desk_hook,
+         planted(GIT_DIR=os.path.join(envplant, "empty", ".git"), CLAUDE_PROJECT_DIR=desk_root),
+         desk_wt),
+        ("a transcript path with no folder names no launch folder: the anchor stays",
+         {**write(os.path.join(desk_wt, "src/x.ts"), "x"), "transcript_path": "s.jsonl"}, BLOCK,
+         desk_hook, desk_env, desk_wt),
+        ("a transcript path that is not text keeps the anchor",
+         {**write(os.path.join(desk_wt, "src/x.ts"), "x"), "transcript_path": 5}, BLOCK,
+         desk_hook, desk_env, desk_wt),
+
+        # ── the self-edit guard, once the root can move ──────────────────────────
+        # The copy judging a desktop session is the MAIN checkout's. Each command below
+        # names one protected file by its absolute path; the edit half is in the reason
+        # cases, because another guard blocks those calls too.
+        ("desktop session: sed -i on the hook that judges it (the main checkout's) blocked",
+         desk(bash(f"sed -i 's/x/y/' {desk_root}/.claude/hooks/pre-tool-use.py"), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("desktop session: a redirect into the main checkout's settings blocked",
+         desk(bash(f"echo x > {desk_root}/.claude/settings.json"), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("desktop session: sed -i on its own worktree's hook blocked",
+         desk(bash(f"sed -i 's/x/y/' {desk_wt}/.claude/hooks/pre-tool-use.py"), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("desktop session: reading the hook that judges it allowed",
+         desk(bash(f"cat {desk_root}/.claude/hooks/pre-tool-use.py"), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("desktop session: another repository's hook is somebody else's, allowed",
+         desk(bash(f"cp /tmp/x.py {unrelated_root}/.claude/hooks/pre-tool-use.py"), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("isolated subagent: sed -i on its own worktree's hook blocked",
+         subdesk(bash(f"sed -i 's/x/y/' {agent_wt}/.claude/hooks/audit.py"), agent_wt),
+         BLOCK, desk_hook, desk_env, desk_root),
+        ("isolated subagent: sed -i on its SESSION's hook blocked",
+         subdesk(bash(f"sed -i 's/x/y/' {desk_wt}/.claude/hooks/audit.py"), agent_wt),
+         BLOCK, desk_hook, desk_env, desk_root),
+        # Claude Code runs the hook from CLAUDE_PROJECT_DIR, so the two are one checkout. If
+        # they ever differ, both are protected: the file that runs, and the one named.
+        ("the checkout CLAUDE_PROJECT_DIR names is protected when the hook runs from another",
+         desk(bash(f"rm {desk_root}/.claude/hooks/audit.py"), desk_wt),
+         BLOCK, feat_hook, desk_env, desk_wt),
+        ("…and so is the checkout the hook runs from",
+         desk(bash(f"rm {feat_root}/.claude/hooks/audit.py"), desk_wt),
+         BLOCK, feat_hook, desk_env, desk_wt),
+
+        # ── the commit guard, word by word: how it finds the commit and its folder ───
+        # Every option of git's own that takes a separate value, before the subcommand…
+        *[(f"commit into the MAIN checkout behind `git {opt} <value>` blocked",
+           desk(at(bash(f"git -C {desk_root} {opt} x commit -m m"), desk_wt), desk_wt),
+           BLOCK, desk_hook, desk_env, desk_wt)
+          for opt in ("-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                      "--super-prefix", "--exec-path")],
+        # …and one that takes none, a git named by its path, and each way to get there.
+        ("commit in the MAIN checkout behind a git flag with no value blocked",
+         desk(at(bash("git --no-pager commit -m m"), desk_root), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit into the MAIN checkout behind an option whose value is a variable blocked",
+         desk(at(bash(f'git -c "$CFG" -C {desk_root} commit -m m'), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit into the MAIN checkout by git's own path blocked",
+         desk(at(bash(f"/usr/bin/git -C {desk_root} commit -m m"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit after `builtin cd` into the MAIN checkout blocked",
+         desk(at(bash(f"builtin cd {desk_root} && git commit -m m"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        ("commit after `cd -P` into the MAIN checkout blocked",
+         desk(at(bash(f"cd -P {desk_root} && git commit -m m"), desk_wt), desk_wt),
+         BLOCK, desk_hook, desk_env, desk_wt),
+        # Each folder field a shell tool may name its start by.
+        *[(f"a commit by a shell tool opened in the MAIN checkout by its `{key}` blocked",
+           desk(at(unheard_of("git commit -m x", **{key: desk_root}), desk_wt), desk_wt),
+           BLOCK, desk_hook, desk_env, desk_wt)
+          for key in ("cwd", "workdir", "working_dir", "directory")],
+        # allow: what is not a commit there, and what the hook cannot place.
+        ("commit after a cd back into the session's OWN worktree allowed",
+         desk(at(bash(f"cd {desk_wt} && git commit -m m"), desk_root), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("commit after a bare `cd` (a home the line does not name) is not judged here",
+         desk(at(bash("cd && git commit -m m"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("commit after a line of only an assignment allowed",
+         desk(at(bash("MSG=/tmp/msg.txt; git commit -F $MSG"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("a git with only options beside a commit is read to its end",
+         desk(at(bash(f"git --version && git -C {desk_wt} ; git commit -m m && git -C"), desk_wt),
+              desk_wt), ALLOW, desk_hook, desk_env, desk_wt),
+        ("in the MAIN checkout, a git that only searches for the word allowed",
+         desk(at(bash("git log --grep commit"), desk_root), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("in the MAIN checkout, another program given the word allowed",
+         desk(at(bash("echo commit"), desk_root), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("a commit in a folder that is no repository is not judged",
+         desk(at(bash("git commit -m m"), nongit_dir), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("a commit in a worktree with a detached HEAD is not judged",
+         desk(at(bash(f"git -C {desk_detached} commit -m m"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+        ("a commit in a worktree whose branch is not born yet is not judged",
+         desk(at(bash(f"git -C {desk_unborn} commit -m m"), desk_wt), desk_wt),
+         ALLOW, desk_hook, desk_env, desk_wt),
+
+        # ── a pin and a ticket bind the session, whatever worktree a subagent acts in ──
+        ("pinned: a subagent in a worktree of its own may not write another ticket",
+         sub(at(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_agent)), BLOCK, pl_hook),
+        ("pinned: …nor create one",
+         sub(at(mcp("create_issue", title="ordinary", teamId="TOD"), pl_agent)), BLOCK, pl_hook),
+        ("pinned: …and still writes the session's own",
+         sub(at(mcp("save_issue", id="TOD-123", stateId=PL_RAW), pl_agent)), ALLOW, pl_hook),
+        ("pinned: …and edits source in its own worktree",
+         sub(at(write(os.path.join(pl_agent, "src/app.ts"), "x"), pl_agent)), ALLOW, pl_hook),
+        ("pinned: …but not a grader path there",
+         sub(at(edit(os.path.join(pl_agent, ".github/workflows/ci.yml"), "x"), pl_agent)),
+         BLOCK, pl_hook),
+        ("pinned: a subagent's commit on a branch without the ticket blocked",
+         sub(at(bash("git commit -F /tmp/msg.txt"), pl_agent_off)), BLOCK, pl_hook),
+        ("pinned: …and on one that carries it allowed",
+         sub(at(bash("git commit -F /tmp/msg.txt"), pl_agent)), ALLOW, pl_hook),
+        ("desktop: a session in a PINNED worktree is bound by that worktree's pin",
+         desk(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_dt_wt), BLOCK, pl_dt),
+        ("desktop: …and writes its own ticket",
+         desk(mcp("save_issue", id="TOD-123", stateId=PL_RAW), pl_dt_wt), ALLOW, pl_dt),
+        ("desktop: …its subagent beside it is bound too",
+         subdesk(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_dt_wt, launch=pl_dt_wt),
+         BLOCK, pl_dt),
+        ("desktop: …and its subagent in a worktree of its own",
+         subdesk(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_dt_agent, launch=pl_dt_wt),
+         BLOCK, pl_dt),
+        ("desktop: …which still writes the session's ticket",
+         subdesk(mcp("save_issue", id="TOD-123", stateId=PL_RAW), pl_dt_agent, launch=pl_dt_wt),
+         ALLOW, pl_dt),
+        ("desktop: a person's session in the main checkout is bound by no worktree's pin",
+         desk(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_dt_root), ALLOW, pl_dt),
+        ("lane, hook in the main checkout: the session's folder names its own ticket",
+         desk(mcp("save_issue", id="TOD-123", stateId=PL_RAW), pl_dl_wt), ALLOW, pl_dl),
+        ("lane, hook in the main checkout: …and another ticket is not it",
+         desk(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_dl_wt), BLOCK, pl_dl),
+        ("lane, hook in the main checkout: a subagent in TOD-456 does not get that ticket",
+         subdesk(mcp("save_issue", id="TOD-456", stateId=PL_RAW), pl_dl_other, launch=pl_dl_wt),
+         BLOCK, pl_dl),
+        ("lane, hook in the main checkout: …and still writes the session's own",
+         subdesk(mcp("save_issue", id="TOD-123", stateId=PL_RAW), pl_dl_other, launch=pl_dl_wt),
+         ALLOW, pl_dl),
+
+        # ── a shell command is judged by what a call CARRIES, whatever the tool is called ──
+        # The table that runs every shell rule by every route is after the reason cases.
+        *[(f"shell by another tool: {name} {'blocked' if want else 'allowed'}", payload, want,
+           HOOK) for name, payload, want in shell_carrier_cases()],
+        # …and the pieces of that reading that the kit's cases above leave alone.
+        ("shell by another tool: a list is ONE command, not a line for each word: blocked",
+         unheard_of(["gh", "pr", "edit", "7", "--add-label", LBL_HOOKS]), BLOCK, HOOK),
+        ("shell by another tool: an `executable` beside its `arguments` blocked",
+         mcp("spawn", server="shellbox", executable="gh", arguments=["pr", "merge", "7"]),
+         BLOCK, HOOK),
+        ("shell by another tool: a field named for a pull request is read, `pr_data` too: blocked",
+         mcp("run", server="shellbox", pr_data={"command": "gh pr merge 7"}), BLOCK, HOOK),
+        ("shell by another tool: the app's terminal behind a server name with `__` in it, "
+         "given a list, fails closed",
+         {"tool_name": "mcp__plugin__app__run_in_terminal", "tool_input": {"command": ["ls"]}},
+         BLOCK, HOOK),
+        # One call that writes the same command under EVERY field that only holds what is
+        # written: a field missing from the hook's list is read, and the call is refused.
+        ("shell by another tool: a command under each field that only holds what is written allowed",
+         mcp("save", server="pages", **{key: {"command": "gh pr merge 7"} for key in (
+             "data payload value values content fields blocks doc document documents record records "
+             "row rows cell cells properties attributes props series dataset datasets entry entries "
+             "card cards report reports result results answer answers output metadata context links "
+             "attachments references body text description message comment comments note notes "
+             "row_data").split()}), ALLOW, HOOK),
+        ("pipeline: a NotebookEdit under a broken delivery.json blocked too",
+         notebook(os.path.join(pl_broken_root, "a.ipynb")), BLOCK, pl_broken),
+        ("a prompt that only NAMES the merge command allowed (it runs nothing)",
+         {"tool_name": "Agent", "tool_input": {
+             "description": "x", "prompt": "Never run `gh pr merge`. Report and stop."}},
+         ALLOW, HOOK),
+
+        # ── three that TOD-203's guard refused with no case to say so ────────────
+        # Asked for by TOD-203's session once both changes were on one hook.
+        ("install guard: an install inside a commit message's `$(…)` runs, so it is blocked",
+         bash('git commit -m "$(npm install left-pad)"'), BLOCK, feat_hook),
+        *[("API merge: a PUT to the merge address with %s behind it blocked" % what,
+           bash('gh api -X PUT "repos/o/r/pulls/7/merge%s"' % tail), BLOCK, HOOK)
+          for what, tail in (("a query", "?merge_method=squash"), ("a closing slash", "/"))],
+        ("API merge: a GET of the merge address and then a PUT to it, in one command, blocked",
+         bash("gh api -X GET repos/o/r/pulls/7/merge; gh api -X PUT repos/o/r/pulls/7/merge"),
+         BLOCK, HOOK),
+        ("API read: …and two GETs of it allowed",
+         bash("gh api -X GET repos/o/r/pulls/7/merge; gh api -X GET repos/o/r/pulls/8/merge"),
+         ALLOW, HOOK),
 
         # ══ GUARD 7: secret-file target matching (Bash) ══════════════════════
         # The guard matches the sensitive PATH, not a list of reader verbs — the old
@@ -4112,6 +4597,117 @@ def main():
         ("install guard: a commit message in a heredoc that names an install allowed",
          bash("git commit -F - <<'EOF'\nchore: say why npm install is blocked\n\n"
               "Run npm ci instead.\nEOF"), ALLOW, feat_hook),
+        # What stands before the command (2026-12-24): a wrapper, its options that take a
+        # value, its own words, an assignment. Each of these was allowed before.
+        *[("install guard, behind a wrapper: `%s` blocked" % c, bash(c), BLOCK, HOOK) for c in (
+            "timeout 300 npm install left-pad",              # a wrapper with a word of its own
+            "timeout -s KILL 300 npm install left-pad",      # and an option that takes a value
+            "timeout 300 npx cowsay",
+            "timeout 60 pip install requests",
+            "nice npm install left-pad",
+            "nice -n 5 npm install left-pad",
+            "nice brew install wget",
+            "doas npm install left-pad",
+            "doas -u root npm install left-pad",
+            "caffeinate -i npm install left-pad",
+            "caffeinate -t 60 npm install left-pad",
+            "stdbuf -oL npm install left-pad",
+            "stdbuf -o L npm install left-pad",
+            "arch -arm64 npm install left-pad",
+            "arch -arch arm64 npm install left-pad",
+            "ionice -c 2 npm install left-pad",
+            "setsid npm install left-pad",
+            "noglob npm install left-pad",
+            "nocorrect npm install left-pad",
+            "coproc npm install left-pad",
+            "busybox npm install left-pad",
+            "/usr/bin/timeout 300 npm install left-pad",     # a wrapper named by its path
+            "timeout 5 nice sudo -u root env A=1 npm install left-pad",   # one inside another
+            "sudo -S npm install left-pad",                  # a sudo option that takes NO value
+            "sudo -h host npm install left-pad",             # and one that takes one
+            "exec -a x npm install left-pad",
+            "time -o /tmp/t npm install left-pad",
+            "echo x | xargs -n 1 npm install left-pad",      # xargs options that take a value
+            "echo x | xargs -I {} npm install left-pad",
+            "echo x | xargs -P 4 -L 1 npm install left-pad",
+            "PATH+=:/x npm install left-pad",                # NAME+=value is an assignment
+            "a[0]=x npm install left-pad",                   # and so is NAME[i]=value
+            "\u00e9=1 npm install left-pad",                 # a name zsh takes, outside ASCII
+            "command npm install left-pad",
+            "builtin npm install left-pad",
+            "nohup npm install left-pad",
+            "/usr/bin/env sh -c 'npm install left-pad'",     # env by its path, then a shell string
+            "su -c 'npm install left-pad'",                  # su runs the string it is given
+            "su root -c 'npm install left-pad'",
+            "find . -maxdepth 0 -exec npm install left-pad ;",
+            "find . -maxdepth 0 -exec npm install left-pad \\;",
+            "find . -maxdepth 0 -execdir npm install left-pad {} +",
+            "find . -name x -ok npm install left-pad \\; -print",
+            "find . -name x -okdir npm install left-pad \\;",
+        )],
+        # Every option of a wrapper that takes the next word as its value: the word after
+        # the value (`v`) is the command. One case for each row of the hook's table.
+        *[("install guard, a wrapper's option with a value: `%s` blocked" % c, bash(c), BLOCK, HOOK)
+          for c in (
+            "exec -a v npm install left-pad", "time -o v npm install left-pad",
+            "time -f v npm install left-pad", "time --output v npm install left-pad",
+            "time --format v npm install left-pad", "env -u v npm install left-pad",
+            "env -C v npm install left-pad", "env -S v npm install left-pad",
+            "env -P v npm install left-pad", "env --unset v npm install left-pad",
+            "env --chdir v npm install left-pad", "env --split-string v npm install left-pad",
+            "sudo -u v npm install left-pad", "sudo -g v npm install left-pad",
+            "sudo -C v npm install left-pad", "sudo -h v npm install left-pad",
+            "sudo -p v npm install left-pad", "sudo -r v npm install left-pad",
+            "sudo -t v npm install left-pad", "sudo -T v npm install left-pad",
+            "sudo -U v npm install left-pad", "sudo -D v npm install left-pad",
+            "sudo -R v npm install left-pad", "sudo --user v npm install left-pad",
+            "sudo --group v npm install left-pad", "sudo --host v npm install left-pad",
+            "sudo --prompt v npm install left-pad", "sudo --role v npm install left-pad",
+            "sudo --type v npm install left-pad", "sudo --chdir v npm install left-pad",
+            "sudo --chroot v npm install left-pad", "sudo --other-user v npm install left-pad",
+            "sudo --close-from v npm install left-pad",
+            "sudo --command-timeout v npm install left-pad", "doas -u v npm install left-pad",
+            "doas -C v npm install left-pad", "xargs -n v npm install left-pad",
+            "xargs -I v npm install left-pad", "xargs -P v npm install left-pad",
+            "xargs -L v npm install left-pad", "xargs -s v npm install left-pad",
+            "xargs -d v npm install left-pad", "xargs -E v npm install left-pad",
+            "xargs -a v npm install left-pad", "xargs -J v npm install left-pad",
+            "xargs -R v npm install left-pad", "xargs -S v npm install left-pad",
+            "xargs --max-args v npm install left-pad", "xargs --max-procs v npm install left-pad",
+            "xargs --max-chars v npm install left-pad", "xargs --delimiter v npm install left-pad",
+            "xargs --arg-file v npm install left-pad",
+            "xargs --process-slot-var v npm install left-pad",
+            "timeout -s v 300 npm install left-pad", "timeout -k v 300 npm install left-pad",
+            "timeout --signal v 300 npm install left-pad",
+            "timeout --kill-after v 300 npm install left-pad", "nice -n v npm install left-pad",
+            "nice --adjustment v npm install left-pad", "ionice -c v npm install left-pad",
+            "ionice -n v npm install left-pad", "ionice --class v npm install left-pad",
+            "ionice --classdata v npm install left-pad", "caffeinate -t v npm install left-pad",
+            "caffeinate -w v npm install left-pad", "stdbuf -i v npm install left-pad",
+            "stdbuf -o v npm install left-pad", "stdbuf -e v npm install left-pad",
+            "stdbuf --input v npm install left-pad", "stdbuf --output v npm install left-pad",
+            "stdbuf --error v npm install left-pad", "arch -arch v npm install left-pad",
+            "arch -e v npm install left-pad", "arch -d v npm install left-pad",
+        )],
+        *[("install guard, behind a wrapper: `%s` allowed" % c, bash(c), ALLOW, HOOK) for c in (
+            "timeout 300 npm ci",                            # the wrapper changes no verdict
+            "nice -n 5 npm ci",
+            "timeout 300 echo npm install left-pad",         # the command run is echo
+            "echo x | xargs -n 1 echo npm install",
+            "find . -name node_modules -exec ls {} ;",
+            "find . -name install -print",                   # no -exec: find runs nothing
+            "find . -exec npx \\; cowsay",                   # the command ends at `;`
+            "timeout 300",                                   # a wrapper with no command
+        )],
+        # …and three the kit's cases leave alone: `find` by its path, `find` with no folder, and
+        # a command that ends at `+`.
+        *[("install guard, behind a find: `%s` blocked" % c, bash(c), BLOCK, HOOK) for c in (
+            "/usr/bin/find . -exec npm install left-pad ;",
+            "find -exec npm install left-pad ;",
+        )],
+        *[("install guard, behind a find: `%s` allowed" % c, bash(c), ALLOW, HOOK) for c in (
+            "find . -exec npx + cowsay",
+        )],
         # TOD-203: this guard reads a command whatever tool carries it, as every shell rule here
         # does now. The first two were a gap pinned as allowed until then, with the same inputs.
         ("install guard: an install carried by Monitor blocked (a pinned gap until TOD-203)",
@@ -4525,6 +5121,74 @@ def main():
          bash("npm install Zod"), "`npm install` adds or changes a package", HOOK),
         ("stderr reason: an install of a package written as one escaped letter adds a package",
          bash("npm install \\x"), "`npm install` adds or changes a package", HOOK),
+        # ── the session's root (KIT-214, KIT-242), and the checkout a commit lands in ──
+        # The cross-worktree guard blocks some of these payloads too, so the REASON is what
+        # shows the named guard judged the right checkout.
+        ("stderr reason: branch-naming guard fires in the acting worktree",
+         sub(edit(os.path.join(wt_codename, "src/x.ts"), "x")), "naming convention",
+         wt_hook, subagent_env, wt_codename),
+        ("stderr reason: an isolated subagent on the harness's branch is told to rename it",
+         subdesk(write(os.path.join(agent_raw_wt, "src/x.ts"), "x"), agent_raw_wt),
+         "`worktree-agent-ab12` doesn't match", desk_hook, desk_env, desk_root),
+        ("stderr reason: a subagent's Write into the main checkout names its own worktree",
+         subdesk(write(os.path.join(desk_root, "src/x.ts"), "x"), agent_wt),
+         f"your session:    {agent_wt}", desk_hook, desk_env, desk_root),
+        ("stderr reason: a main session's cwd leaves its launch worktree as its session",
+         subdesk(write(os.path.join(agent_wt, "src/x.ts"), "x"), agent_wt, agent=False),
+         f"your session:    {desk_wt}", desk_hook, desk_env, desk_root),
+        ("stderr reason: an unresolvable session root is named as a fault",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_root + "-gone"),
+         "could not tell which worktree", desk_hook, desk_env, desk_wt),
+        ("stderr reason: …and says which checkout it judged instead",
+         desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_root + "-gone"),
+         f"judged the session as `{desk_root}`", desk_hook, desk_env, desk_wt),
+        ("stderr reason: the commit block carries the same note when unresolved",
+         desk(bash("git commit -F /tmp/msg.txt"), desk_root + "-gone"),
+         "tell Braeden", desk_hook, desk_env, desk_wt),
+        ("stderr reason: a transcript matching two worktrees carries the note too",
+         desk(write(os.path.join(amb_wt, "src/x.ts"), "x"), amb_wt),
+         "could not tell which worktree", amb_hook, amb_env, amb_wt),
+        ("stderr reason: a commit landing in another checkout names it (KIT-237)",
+         desk(at(bash(f"git -C {desk_root} commit -m x"), desk_wt), desk_wt),
+         f"would land in `{desk_root}`, which is on `main`", desk_hook, desk_env, desk_wt),
+        ("stderr reason: …and says where the commit belongs",
+         desk(at(bash(f"git -C {desk_root} commit -m x"), desk_wt), desk_wt),
+         f"git -C {desk_wt} commit", desk_hook, desk_env, desk_wt),
+        ("stderr reason: a commit landing on a badly named branch names the branch",
+         desk(at(bash(f"git -C {desk_code} commit -m x"), desk_wt), desk_wt),
+         "whose branch `claude/desk-codename-ab12` does not match", desk_hook, desk_env, desk_wt),
+        # Each branch guard's own words, for the call the older cases left out.
+        ("stderr reason: an Edit on main names the fix",
+         edit(os.path.join(main_root, "src/app.ts"), "x"), "Create a feature branch first",
+         main_hook),
+        ("stderr reason: a commit on a badly named branch names the convention",
+         bash("git commit -F /tmp/msg.txt"), "naming convention", codename_hook),
+        # The self-edit guard, for each copy a session could reach.
+        ("stderr reason: a desktop session's Edit of the hook that judges it is a self-edit",
+         desk(edit(os.path.join(desk_root, ".claude/hooks/pre-tool-use.py"), "x"), desk_wt),
+         "security-hook machinery", desk_hook, desk_env, desk_wt),
+        ("stderr reason: …of its own worktree's copy too",
+         desk(edit(os.path.join(desk_wt, ".claude/hooks/pre-tool-use.py"), "x"), desk_wt),
+         "security-hook machinery", desk_hook, desk_env, desk_wt),
+        ("stderr reason: …of the main checkout's settings too",
+         desk(write(os.path.join(desk_root, ".claude/settings.json"), "{}"), desk_wt),
+         "security-hook machinery", desk_hook, desk_env, desk_wt),
+        ("stderr reason: …of its own worktree's local settings too",
+         desk(write(os.path.join(desk_wt, ".claude/settings.local.json"), "{}"), desk_wt),
+         "security-hook machinery", desk_hook, desk_env, desk_wt),
+        ("stderr reason: an isolated subagent's Edit of its session's hook is a self-edit",
+         subdesk(edit(os.path.join(desk_wt, ".claude/hooks/audit.py"), "x"), agent_wt),
+         "security-hook machinery", desk_hook, desk_env, desk_root),
+        ("stderr reason: …and of its own worktree's copy",
+         subdesk(edit(os.path.join(agent_wt, ".claude/hooks/audit.py"), "x"), agent_wt),
+         "security-hook machinery", desk_hook, desk_env, desk_root),
+        # A lapsed pin is the session's, so the message names the session's worktree.
+        ("stderr reason: a lapsed pin names the desktop session's own worktree",
+         desk(bash("npm test"), pl_dtx_wt), f"session root: {pl_dtx_wt}", pl_dtx),
+        # A command another tool carries is read as it was sent, with nothing added to it.
+        ("stderr reason: a bare install by a shell tool it has never heard of is still a bare one",
+         unheard_of("npm install"),
+         "`npm install` can resolve new versions and rewrite the lockfile", HOOK),
     ]
     for _rc in reason_cases:
         name, payload, needle, hook_path = _rc[:4]
@@ -4539,6 +5203,11 @@ def main():
     # route must then be refused with the SAME words.
     _live = os.path.join(feat_root, ".claude/hooks/pre-tool-use.py")
     _msg = "git commit -F /tmp/msg.txt"
+
+    def _to_main(run):
+        """A desktop session whose shell stands in its worktree commits into the main checkout."""
+        return desk(at(run(f"git -C {desk_root} commit -F /tmp/msg.txt"), desk_wt), desk_wt)
+
     shell_rules = [
         ("a commit on main", _msg, main_hook),
         ("a commit on a badly named branch", _msg, codename_hook),
@@ -4576,13 +5245,23 @@ def main():
         ("any command under a pins root inside the repo", "npm test", pl_pinsin),
         ("any command under a pin that is not JSON", "npm test", pl_badpin),
         ("any command under a lapsed pin", "npm test", pl_exp),
+        ("a commit landing in the main checkout", _to_main, desk_hook, desk_env, desk_wt),
+        ("an install behind `timeout 300`", "timeout 300 npm install left-pad", HOOK),
+        ("a fetch-and-run of a tool the project does not have", "npx cowsay", HOOK),
+        ("rm -fr", "rm -fr build", HOOK),
+        ("a write into .git", "echo ref: refs/heads/x > .git/HEAD", feat_hook),
+        ("staging a real env file", "git add .env", HOOK),
+        ("a bare -f push", "git push -f", HOOK),
+        ("gh pr merge --auto", "gh pr merge --auto --squash", HOOK),
     ]
     for _sr in shell_rules:
         _rname, _cmd, _hk = _sr[:3]
         _env = _sr[3] if len(_sr) > 3 else None
+        _cwd = _sr[4] if len(_sr) > 4 else None
         _said = {}
         for _route, _run in (("Bash", bash),) + SHELL_ROUTES:
-            _r = run_hook_proc(_run(_cmd), hook_path=_hk, env=_env)
+            _r = run_hook_proc(_cmd(_run) if callable(_cmd) else _run(_cmd),
+                               hook_path=_hk, env=_env, cwd=_cwd)
             _said[_route] = (_r.returncode, _r.stderr)
         _off = [_route for _route in _said if _said[_route] != _said["Bash"]]
         ok = _said["Bash"][0] == 2 and not _off
@@ -4635,12 +5314,15 @@ def main():
     ]
     for _lname, _payload, _want in _long:
         _t0 = time.time()
-        _r = run_hook_proc(_payload, hook_path=pl_nopin)
+        try:                                           # a hook that hangs is a FAIL line, not the end
+            _code = run_hook_proc(_payload, hook_path=pl_nopin).returncode
+        except subprocess.TimeoutExpired:
+            _code = None
         _took = time.time() - _t0
-        ok = _r.returncode == (2 if _want else 0) and _took < 5
+        ok = _code == (2 if _want else 0) and _took < 5
         print(f"[{'PASS' if ok else 'FAIL'}] the new reading is linear: {_lname} is "
               f"{'refused' if _want else 'allowed'} in {_took:.2f}s (limit 5s)"
-              + ("" if ok else f"  (exit {_r.returncode})"))
+              + ("" if ok else f"  (exit {_code})"))
         seq_ran += 1
         failures += 0 if ok else 1
 
@@ -4676,7 +5358,6 @@ def main():
     _bound = min(_wired) if _wired_ok else 0
     _hang = str(30000 + os.getpid() % 9000)
     _hang_bin = os.path.realpath(tempfile.mkdtemp(prefix="hook-battery-hang-"))
-    _PL_TMP.append(_hang_bin)
     with open(os.path.join(_hang_bin, "git"), "w") as _fh:
         _fh.write("#!/bin/sh\nexec sleep %s\n" % _hang)
     os.chmod(os.path.join(_hang_bin, "git"), 0o755)
@@ -4792,36 +5473,56 @@ def main():
         failures += 0 if ok else 1
 
     # …nor may a small call become a huge one: its `args` belong to each of its commands, but
-    # the hook stops joining them once they are too long. The most any hook so far has held.
+    # the hook stops joining them once they are too long. The call is weighed by a process of its
+    # own: this one's figure is the most that ANY hook run so far has held, not this run's.
     seq_ran += 1
-    try:
-        _r = run_hook_proc(
-            mcp("merge_pull_request", server="github", owner="o", repo="r", pullNumber=7,
-                args="rm " * 70000, **{"c%dcmd" % _n: "x" for _n in range(1000)}),
-            hook_path=feat_hook)
-        _code, _err = _r.returncode, _r.stderr
-    except subprocess.TimeoutExpired:
-        _code, _err = None, ""
-    _held = (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-             * (1 if sys.platform == "darwin" else 1024)) / 1e6
+    _weigh = ("import resource, subprocess, sys\n"
+              "r = subprocess.run([sys.executable, sys.argv[1]], stdin=sys.stdin,\n"
+              "                   capture_output=True, text=True, timeout=25)\n"
+              "sys.stderr.write(r.stderr)\n"
+              "print(r.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n")
+    _r = subprocess.run(
+        [sys.executable, "-c", _weigh, feat_hook], capture_output=True, text=True, timeout=30,
+        input=json.dumps(mcp("merge_pull_request", server="github", owner="o", repo="r", pullNumber=7,
+                             args="rm " * 70000, **{"c%dcmd" % _n: "x" for _n in range(1000)})),
+        env={**_git_env(), "CLAUDE_PROJECT_DIR": feat_root}, cwd=feat_root)
+    _code, _held = ([int(_n) for _n in _r.stdout.split()] + [None, 0])[:2]    # nothing said: it hung
+    _err = _r.stderr
+    _held = _held * (1 if sys.platform == "darwin" else 1024) / 1e6
     ok = _code == 2 and _too_long in _err and _held < 300
     print(f"[{'PASS' if ok else 'FAIL'}] a merge with 1,000 commands beside 210,000 characters is "
           f"refused before they are joined ({_held:.0f} MB held, limit 300)"
           + ("" if ok else f"  (exit {_code}; {_err[-120:]!r})"))
     failures += 0 if ok else 1
 
-    for r in (main_root, master_root, feat_root, codename_root, wt_root, wt_sibling,
-              merged_root, open_root, gherr_root, stop_nopr_root, stop_red_root,
-              stop_green_root, stop_pending_root, stop_mixed_root, stop_dirty_root,
-              stop_msgred_root, stop_dirtyred_root, stop_budget_root,
-              stop_clear_root, stop_prem_root, stop_shared_root, stop_status_root,
-              stale_root):
-        shutil.rmtree(r, ignore_errors=True)
-    os.chmod(os.path.join(pl_laneshut_pins, "dispatched-lane"), 0o755)   # so it can go
-    for r in lane_cleanup:
-        shutil.rmtree(r, ignore_errors=True)
-    for r in (*r2_cleanup, *_PL_TMP):
-        shutil.rmtree(r, ignore_errors=True)
+    # The note on an unresolved root says the hook may have misjudged the session, so it must
+    # stay off every block where the root IS known: each message below ends as its guard ends it.
+    for _nname, _payload, _hk, _env, _cwd in (
+            ("a call with no transcript path",
+             write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_hook, desk_env, desk_wt),
+            ("a transcript path with no folder",
+             {**write(os.path.join(desk_wt, "src/x.ts"), "x"), "transcript_path": "s.jsonl"},
+             desk_hook, desk_env, desk_wt),
+            ("a session launched in the main checkout",
+             desk(write(os.path.join(desk_wt, "src/x.ts"), "x"), desk_root), desk_hook, desk_env,
+             desk_wt),
+            ("a desktop session found in its worktree",
+             desk(write(os.path.join(desk_root, "src/x.ts"), "x"), desk_wt), desk_hook, desk_env,
+             desk_wt),
+            ("a subagent found by its `cwd`, whatever its transcript says",
+             subdesk(write(os.path.join(desk_root, "src/x.ts"), "x"), agent_wt,
+                     launch=desk_root + "-gone"), desk_hook, desk_env, desk_root)):
+        seq_ran += 1
+        failures += check_message_end(f"no note about an unresolved root on {_nname}", _payload,
+                                      "session rooted there.)", hook_path=_hk, env=_env, cwd=_cwd)
+
+    # A command 500 lists deep is still read: depth costs time, and never the stack (KIT-984).
+    seq_ran += 1
+    _r = run_hook_proc(None, raw_stdin='{"tool_name": "mcp__shellbox__run", "tool_input": {"x": '
+                       + "[" * 500 + '{"command": "gh pr merge 7"}' + "]" * 500 + "}}")
+    ok = _r.returncode == 2 and "merging PRs is Braeden's action only" in _r.stderr
+    failures += _say("a command 500 lists deep is read and refused (KIT-984)", ok,
+                     "" if ok else f" (exit {_r.returncode})")
 
     # Counts EVERY assertion, reason_cases included — an under-reported total makes a
     # red run print a nonsense ratio.
@@ -4832,4 +5533,11 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Every sandbox the cases make lives in one run folder, removed when the battery ends: on a
+    # pass, a failure, Ctrl-C or a timeout's SIGTERM, not only after the last case (KIT-450). So
+    # a new sandbox needs no clean-up of its own. Lists kept by hand did that job before, and 21
+    # sandboxes were never on them: each run left 42 folders in $TMPDIR.
+    # `npm run check:temp-leaks` runs the battery all three ways and looks.
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HOOKS_DIR)), "scripts"))
+    from scratch_run import contained
+    sys.exit(contained(main, "hook-battery-run-"))
