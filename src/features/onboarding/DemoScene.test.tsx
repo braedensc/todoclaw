@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { ConfirmProvider } from '../../components/use-confirm'
 import { ToastProvider } from '../../components/use-toast'
 import { DemoScene } from './DemoScene'
@@ -132,6 +132,18 @@ describe('DemoScene', () => {
     expect(supabaseTouched).toEqual([])
   })
 
+  it('adds the sideways bottom room on a phone only', () => {
+    renderScene()
+    expect(anchor('demo-grid').parentElement!.className).not.toContain('pb-40')
+
+    mockIsMobile.mockReturnValue(true)
+    cleanup()
+    renderScene()
+    expect(anchor('demo-grid').parentElement!.className).toContain(
+      '[@media(min-aspect-ratio:8/5)]:pb-40',
+    )
+  })
+
   it('mounts an anchor for every demo-* tour step, on BOTH breakpoints', () => {
     // The scripts' targets are identical across breakpoints (demo-content.test.ts pins that). The
     // closing step ('options') is deliberately excluded — it targets the REAL Account nav / bottom
@@ -146,10 +158,12 @@ describe('DemoScene', () => {
         </ConfirmProvider>,
       )
       for (const step of demoTour(isMobile).filter((s) => s.target.startsWith('demo-'))) {
-        expect(
-          document.querySelector(`[data-tour="${step.target}"]`),
-          `${step.target} @ ${isMobile ? 'mobile' : 'desktop'}`,
-        ).not.toBeNull()
+        for (const name of [step.target, step.sidewaysTarget].filter(Boolean)) {
+          expect(
+            document.querySelector(`[data-tour="${name}"]`),
+            `${name} @ ${isMobile ? 'mobile' : 'desktop'}`,
+          ).not.toBeNull()
+        }
       }
       unmount()
     }

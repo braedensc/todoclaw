@@ -32,10 +32,12 @@ import {
 // DemoScene — the tour's "example day": rendered INLINE in the real shell, right where App.tsx
 // mounts it (below the real header, above the real board/plan/reminders it stands in for), so the
 // real chrome around it — the masthead, the mascot mark, the header's Account nav / the mobile
-// bottom bar — is never covered. It's not a portal or a fixed overlay; it's ordinary content in
-// the page's own flow, which is exactly what makes the surrounding chrome "real" rather than a
-// look-alike. App.tsx hides the REAL PlanBox/RemindersInline/WorkArea while the tour plays (they'd
-// otherwise render a second board directly beneath this one) — see the `tour` guard there.
+// bottom bar — is never covered by the scene (the tour's step card can cover it: on a sideways
+// phone it lies over the bottom bar on steps that aren't about the bar). It's not a portal or a
+// fixed overlay; it's ordinary content in the page's own flow, which is exactly what makes the
+// surrounding chrome "real" rather than a look-alike. App.tsx hides the REAL
+// PlanBox/RemindersInline/WorkArea while the tour plays (they'd otherwise render a second board
+// directly beneath this one) — see the `tour` guard there.
 //
 // Everything the scene shows is the REAL component rendering fake in-memory data:
 //   • the grid — the real GridSurface (desktop) / TouchGridSurface in its `embedded` panel form
@@ -269,7 +271,9 @@ export function DemoScene({ onReady }: { onReady: () => void }) {
 
   return (
     <div
-      className="flex flex-col gap-4"
+      // The bottom padding is for a sideways phone, where FeatureTour scrolls each anchor to the top
+      // of the screen: without it the last section can't get there, and the card covers it.
+      className={'flex flex-col gap-4' + (isMobile ? ' [@media(min-aspect-ratio:8/5)]:pb-40' : '')}
       aria-hidden="true"
       // `inert` (set via ref — React 18 has no prop for it) keeps the scenery's buttons/inputs out
       // of the tab order and out of assistive tech; the FeatureTour overlay above swallows pointer

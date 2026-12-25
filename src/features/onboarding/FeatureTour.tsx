@@ -33,6 +33,11 @@ export interface TourStep {
    * Missing anchors are ignored, so a step can name one that only exists on one breakpoint.
    */
   also?: string
+  /**
+   * On a sideways phone, the anchor to spotlight instead of `target`: the control the copy asks
+   * the reader to use, for a target so tall that the control would be off screen.
+   */
+  sidewaysTarget?: string
 }
 
 interface SpotRect {
@@ -47,10 +52,26 @@ const CARD_W = 330 // desktop card width; position math clamps with this
 const CARD_GAP = 14 // gap between the cutout and the card
 const CARD_H_ESTIMATE = 190 // first-paint fallback only — real height is measured post-render
 const CARD_H_BULLETS = 330 // taller first-paint fallback for a bulleted step (see cardH below)
+// A mobile screen this wide for its height is a sideways phone. It is the shape the layout gate
+// tests for (ADR 2026-07-23-phones-stay-mobile-in-landscape), which rules out keying on height.
+// DemoScene's bottom padding spells the same query.
+const SIDEWAYS_QUERY = '(min-aspect-ratio: 8/5)'
+
+const isSideways = () =>
+  typeof window.matchMedia === 'function' && window.matchMedia(SIDEWAYS_QUERY).matches
 
 function findAnchor(target: string): HTMLElement | null {
   const el = document.querySelector(`[data-tour="${target}"]`)
   return el instanceof HTMLElement ? el : null
+}
+
+/** Centres the anchor, or on a sideways phone (`low`) puts it at the top of the screen. */
+function scrollToAnchor(el: HTMLElement, low: boolean) {
+  const margin = el.style.scrollMarginTop
+  if (low) el.style.scrollMarginTop = `${PAD}px` // room for the cutout's top edge
+  // scrollIntoView is absent under jsdom — optional-call it (same as SettingsPanel).
+  el.scrollIntoView?.({ block: low ? 'start' : 'center', behavior: 'auto' })
+  el.style.scrollMarginTop = margin
 }
 
 export function FeatureTour({
@@ -77,7 +98,9 @@ export function FeatureTour({
 }) {
   // Resolve once at mount: anchors missing at this breakpoint/route drop out silently.
   const available = useMemo(() => steps.filter((s) => findAnchor(s.target)), [steps])
-  const [index, setIndex] = useState(0)
+  const [reached, setReached] = useState(0)
+  // The phone's tour has a step more than the computer's, and a window can change between the two.
+  const index = Math.min(reached, available.length - 1)
   const [rect, setRect] = useState<SpotRect | null>(null)
   // The step's secondary call-out (`also`), measured alongside the spotlight. Null whenever the
   // step doesn't name one or its anchor isn't on this breakpoint.
@@ -87,6 +110,17 @@ export function FeatureTour({
   // (the constants above are the first-paint fallback).
   const [cardH, setCardH] = useState<number | null>(null)
   const isMobile = useIsMobile()
+  // A sideways phone is too short to centre the target and pin the card above the bottom bar:
+  // the card lands on the target. There the target goes to the top and the card goes low.
+  const [sideways, setSideways] = useState(isSideways)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia(SIDEWAYS_QUERY)
+    const onChange = () => setSideways(mql.matches)
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
+  const low = isMobile && sideways
   const cardRef = useRef<HTMLDivElement>(null)
   const nextRef = useRef<HTMLButtonElement>(null)
   const step = available[index]
@@ -101,11 +135,11 @@ export function FeatureTour({
   // scrolls/resizes under the overlay.
   useEffect(() => {
     if (!step) return
-    const el = findAnchor(step.target)
+    const el =
+      (low && step.sidewaysTarget && findAnchor(step.sidewaysTarget)) || findAnchor(step.target)
     if (!el) return
     const alsoEl = step.also ? findAnchor(step.also) : null
-    // scrollIntoView is absent under jsdom — optional-call it (same as SettingsPanel).
-    el.scrollIntoView?.({ block: 'center', behavior: 'auto' })
+    scrollToAnchor(el, low)
     const pad = (r: DOMRect): SpotRect => ({
       top: r.top - PAD,
       left: r.left - PAD,
@@ -123,7 +157,8 @@ export function FeatureTour({
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, { capture: true } as EventListenerOptions)
     }
-  }, [step])
+    // isMobile: the other layout is another page, where the target has another place.
+  }, [step, low, isMobile])
 
   // Keyboard: Esc leaves the tour; focus rides the primary button so Enter pages through. Tab is
   // TRAPPED inside the step card — the aria-modal="true" dialog owes it, and without it Tab walks
@@ -174,11 +209,23 @@ export function FeatureTour({
 
   if (!step) return null
 
-  const last = index === available.length - 1
-  const next = () => (last ? onClose(true) : setIndex((i) => i + 1))
+  // A step about the bottom bar (its own target, or the `also` tab) keeps the card above the bar.
+  const aboutBar = !!step.also || !!findAnchor(step.target)?.closest('nav')
+  const mobileBottom = !low
+    ? 'bottom-[104px]'
+    : aboutBar
+      ? 'bottom-[calc(84px+env(safe-area-inset-bottom))]'
+      : 'bottom-[calc(12px+env(safe-area-inset-bottom))]'
+  // A sideways phone's camera is at the side, where it would hide the start of every line.
+  const mobileSides =
+    'left-[max(12px,env(safe-area-inset-left))] right-[max(12px,env(safe-area-inset-right))]'
 
-  // Card placement: mobile pins it above the bottom nav (always reachable, never overlaps the
-  // spotlight math); desktop puts it under the cutout, flipping above when the fold is close.
+  const last = index === available.length - 1
+  const next = () => (last ? onClose(true) : setReached(index + 1))
+
+  // Card placement: mobile pins it near the bottom (above the bottom nav, or over it on a sideways
+  // phone when the step isn't about the nav), so it needs no spotlight math; desktop puts it under
+  // the cutout, flipping above when the fold is close.
   const cardStyle: React.CSSProperties = {}
   if (!isMobile && rect) {
     // Real measured height once available; the estimate only covers the very first paint.
@@ -188,7 +235,7 @@ export function FeatureTour({
     const top = fitsBelow ? below : Math.max(12, rect.top - CARD_GAP - height)
     // Final clamp: whatever above-vs-below chose, the whole card must sit inside the viewport
     // (it may overlap the cutout on a short window — reachable beats pretty).
-    cardStyle.top = Math.min(top, Math.max(12, window.innerHeight - height - 12))
+    cardStyle.top = Math.max(12, Math.min(top, window.innerHeight - height - 12))
     cardStyle.left = Math.min(Math.max(rect.left, 12), window.innerWidth - CARD_W - 12)
     cardStyle.width = CARD_W
   }
@@ -236,8 +283,9 @@ export function FeatureTour({
       <div
         ref={cardRef}
         className={
-          'fixed rounded-xl border border-border-strong bg-panel p-4 shadow-xl ' +
-          (isMobile ? 'inset-x-3 bottom-[104px]' : '')
+          'fixed rounded-xl border border-border-strong bg-panel shadow-xl ' +
+          (low ? 'p-3 ' : 'p-4 ') +
+          (isMobile ? `${mobileSides} ${mobileBottom}` : '')
         }
         style={cardStyle}
       >
@@ -252,7 +300,14 @@ export function FeatureTour({
           <h3 className="mt-1 font-serif text-base font-semibold text-ink">{step.title}</h3>
           <p className="mt-1 text-[13px] leading-snug text-muted">{step.body}</p>
           {step.bullets && (
-            <ul className="mt-2 space-y-1.5 text-[13px] leading-snug text-muted">
+            // Side by side and a size smaller on a sideways phone, where a stacked list fills the
+            // screen.
+            <ul
+              className={
+                'mt-2 leading-snug text-muted ' +
+                (low ? 'grid grid-cols-3 gap-3 text-xs' : 'space-y-1.5 text-[13px]')
+              }
+            >
               {step.bullets.map((b) => (
                 <li key={b.lead} className="flex gap-1.5">
                   <span aria-hidden className="text-accent">
@@ -290,7 +345,7 @@ export function FeatureTour({
           {index > 0 && (
             <button
               type="button"
-              onClick={() => setIndex((i) => i - 1)}
+              onClick={() => setReached(index - 1)}
               className="rounded-full border border-border-strong px-3.5 py-1.5 text-xs font-medium text-ink hover:border-ink"
             >
               Back

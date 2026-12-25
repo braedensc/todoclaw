@@ -935,57 +935,62 @@ export default function App() {
           // The mascot's front door (style mix, login pass): centered masthead wordmark — no
           // icon up here, the AuthMascot peeking over the card below is the star — with the claw
           // swipe and the sign-in tagline. AuthGate renders the card + mascot.
-          <main className="mx-auto flex min-h-full max-w-3xl flex-col items-center p-6 pt-14 wide:min-h-screen">
-            <h1
-              className="font-serif text-[46px] font-[620] leading-none tracking-[-0.015em] text-ink"
-              style={{ fontVariationSettings: "'opsz' 70" }}
-            >
-              TodoClaw
-              <span aria-hidden className="text-accent">
-                .
-              </span>
-            </h1>
-            <svg
-              className="mt-1.5 text-accent"
-              width="130"
-              height="14"
-              viewBox="0 0 118 14"
-              aria-hidden="true"
-            >
-              <path
-                d="M2,4 Q58,15 114,3"
-                stroke="currentColor"
-                strokeWidth="2.6"
-                strokeLinecap="round"
-                fill="none"
-                opacity="0.9"
-              />
-              <path
-                d="M8,8 Q56,17 104,7"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                fill="none"
-                opacity="0.55"
-              />
-              <path
-                d="M16,12 Q54,18 88,11"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                fill="none"
-                opacity="0.3"
-              />
-            </svg>
-            <p className="mt-2.5 font-serif text-[17px] italic text-muted">
-              Sit. Stay. Prioritize.
-            </p>
-            <div className="mt-1 w-full">
-              <AuthGate
-                recovery={recovering ? { onDone: () => setRecovering(false) } : undefined}
-              />
-            </div>
-          </main>
+          // The outer div is the scroller: in the mobile layout the page itself never scrolls
+          // (src/index.css), and a phone held sideways is shorter than this screen. It is full
+          // width so a thumb beside the centred column scrolls too.
+          <div className="h-full overflow-y-auto wide:h-auto wide:overflow-visible">
+            <main className="mx-auto flex min-h-full max-w-3xl flex-col items-center p-6 pt-14 wide:min-h-screen">
+              <h1
+                className="font-serif text-[46px] font-[620] leading-none tracking-[-0.015em] text-ink"
+                style={{ fontVariationSettings: "'opsz' 70" }}
+              >
+                TodoClaw
+                <span aria-hidden className="text-accent">
+                  .
+                </span>
+              </h1>
+              <svg
+                className="mt-1.5 text-accent"
+                width="130"
+                height="14"
+                viewBox="0 0 118 14"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2,4 Q58,15 114,3"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  fill="none"
+                  opacity="0.9"
+                />
+                <path
+                  d="M8,8 Q56,17 104,7"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  fill="none"
+                  opacity="0.55"
+                />
+                <path
+                  d="M16,12 Q54,18 88,11"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  fill="none"
+                  opacity="0.3"
+                />
+              </svg>
+              <p className="mt-2.5 font-serif text-[17px] italic text-muted">
+                Sit. Stay. Prioritize.
+              </p>
+              <div className="mt-1 w-full">
+                <AuthGate
+                  recovery={recovering ? { onDone: () => setRecovering(false) } : undefined}
+                />
+              </div>
+            </main>
+          </div>
         )}
       </ToastProvider>
     </ConfirmProvider>

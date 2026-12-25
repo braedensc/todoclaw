@@ -27,7 +27,9 @@ The tour is **one section — nine panels (ten on mobile)**. `DemoScene` mounts 
 real header/masthead, in the exact spot App.tsx would otherwise render the real PlanBox /
 RemindersInline / WorkArea (which App.tsx hides while the tour is up, so nothing stacks two boards).
 It is not a portal or a fixed overlay, so the real chrome around it — the header, the mascot mark,
-the Account nav, the mobile bottom bar — is always visible and never covered. Inside DemoScene: the
+the Account nav, the mobile bottom bar — stays in place, and the scene never covers it. The tour's
+step card can: on a sideways phone it lies over the bottom bar on every step that isn't about the
+bar. Inside DemoScene: the
 REAL grid (GridSurface on desktop; TouchGridSurface in its `embedded` panel form on mobile — the
 same grid a phone reaches through Grid view), the real MobileMatrix quadrant overview on mobile, the
 real add surface per breakpoint (mobile: AddTaskForm, the ➕ sheet's form, with its schedule
