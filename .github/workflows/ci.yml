@@ -29,6 +29,13 @@ on:
 permissions:
   contents: read
 
+# A new run on a pull request replaces the one before it. Dependabot opens a pull request and labels it
+# in the same second, which used to start CI five times, 15 jobs each. Never on `main`: there each run is
+# its own group, because `Deploy (prod)` waits for a finished one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   secrets-and-paths:
     name: Secret scan + forbidden paths

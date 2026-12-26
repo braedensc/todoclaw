@@ -60,7 +60,7 @@
       "eslint --fix",
       "prettier --write"
     ],
-    "*.{css,html}": "prettier --write"
+    "*.{css,html,js,cjs,mjs,json,yml,yaml}": "prettier --write"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -44,6 +44,7 @@
 //   exit 0 = prod contains nothing the repo lacks; exit 1 = out-of-band object(s) found.
 
 import { Client } from 'pg'
+import { encryptedUnchecked } from './pg-tls.mjs'
 
 // One normalized inventory per database. `order by` is applied after the union so both sides sort
 // identically regardless of catalog order. The predicate is a trusted constant — never user input.
@@ -73,13 +74,16 @@ const INVENTORY_SQL = `
 `
 
 // Supabase's pooler requires TLS; a local stack does not offer it. Key off the host rather than
-// making the caller thread an extra flag through CI.
-function sslFor(url) {
-  return /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false }
+// making the caller thread an extra flag through CI. An `sslmode` in the URL would win over this
+// option, so the URL goes through encryptedUnchecked (pg-tls.mjs says why).
+function connectionFor(url) {
+  return /localhost|127\.0\.0\.1/.test(url)
+    ? { connectionString: url, ssl: false }
+    : { connectionString: encryptedUnchecked(url), ssl: { rejectUnauthorized: false } }
 }
 
 async function inventory(label, url) {
-  const client = new Client({ connectionString: url, ssl: sslFor(url) })
+  const client = new Client(connectionFor(url))
   try {
     await client.connect()
   } catch (err) {

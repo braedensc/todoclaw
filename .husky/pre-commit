@@ -68,12 +68,12 @@ fi
 # flagged it (TOD-124, a port of the kit's KIT-151). The list is NUL-separated end to end,
 # so a name with a space or a quote is just a name.
 STAGED_COUNT=$(git diff --cached -z --name-only --diff-filter=d | tr -cd '\0' | wc -c | tr -d ' ')
+COMMON_DIR=$(git rev-parse --git-common-dir 2>/dev/null || echo "")
+MAIN_ROOT=$(dirname -- "${COMMON_DIR:-.}")
 if [ "${STAGED_COUNT:-0}" -gt 0 ]; then
   if [ -x node_modules/.bin/secretlint ]; then
     SECRETLINT=node_modules/.bin/secretlint
   else
-    COMMON_DIR=$(git rev-parse --git-common-dir 2>/dev/null || echo "")
-    MAIN_ROOT=$(dirname -- "${COMMON_DIR:-.}")
     if [ -x "$MAIN_ROOT/node_modules/.bin/secretlint" ]; then
       SECRETLINT="$MAIN_ROOT/node_modules/.bin/secretlint"
     else
@@ -101,8 +101,27 @@ fi
 
 # ── 3. Lint + format staged code (eslint --fix + prettier via lint-staged) ─────
 # Added in Stage 2. lint-staged needs Node >= 20 — the PATH shim above guarantees it.
-if [ -f node_modules/.bin/lint-staged ]; then
-  if ! node_modules/.bin/lint-staged; then
+# A worktree without its own node_modules uses the main checkout's, like the scan above, but only
+# when its Prettier is the version this branch pins: another version can format differently, and
+# CI judges with the pinned one. Until 25 Dec 2026 a worktree skipped this step without a word.
+# This is not the secret scan: when it cannot format, it says so and lets the commit through.
+PINNED=$(node -p "require('./package-lock.json').packages['node_modules/prettier'].version" 2>/dev/null || echo "?")
+INSTALLED=$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1])).version" \
+  "$MAIN_ROOT/node_modules/prettier/package.json" 2>/dev/null || echo "none")
+if [ -x node_modules/.bin/lint-staged ]; then
+  LINT_STAGED=node_modules/.bin/lint-staged
+elif [ -x "$MAIN_ROOT/node_modules/.bin/lint-staged" ] && [ "$INSTALLED" = "$PINNED" ]; then
+  LINT_STAGED="$MAIN_ROOT/node_modules/.bin/lint-staged"
+  # lint-staged starts eslint and prettier by name.
+  PATH="$(cd "$MAIN_ROOT" && pwd)/node_modules/.bin:$PATH"
+  export PATH
+else
+  LINT_STAGED=""
+  echo "  NOTE: the staged files were not formatted. This branch needs Prettier $PINNED, and the main"
+  echo "  checkout has $INSTALLED. Run 'npm ci' there once, or here. CI checks the format."
+fi
+if [ -n "$LINT_STAGED" ]; then
+  if ! "$LINT_STAGED"; then
     echo ""
     echo "  BLOCKED: lint-staged failed — fix the eslint/prettier errors above."
     echo ""

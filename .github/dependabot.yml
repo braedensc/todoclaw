@@ -36,6 +36,11 @@ updates:
           - react-dom
           - '@types/react'
           - '@types/react-dom'
+      # A new Prettier can format old files differently, and then CI's format check is red until someone
+      # runs it over the repository. On its own it holds up no other update.
+      formatter:
+        patterns:
+          - prettier
       minor-and-patch:
         update-types:
           - minor
