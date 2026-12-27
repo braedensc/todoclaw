@@ -7,14 +7,15 @@ name: Notify (proactive daily messages)
 # backup. Both POST the same function and claim_message dedupes per (user, day, kind), so the pair
 # can never double-send. The FUNCTION decides who is due (each user's LOCAL morning/evening send-
 # window, quiet-hours aware), claims today's message idempotently, generates the plan / recap, and
-# pushes it. Mirrors keepalive.yml / backup.yml: a preflight SKIPS (green) until DISPATCH_URL +
-# DISPATCH_SECRET are set, so an unconfigured fork/repo is never red.
+# pushes it. Mirrors keepalive.yml / backup.yml: a preflight SKIPS (green) until DISPATCH_SECRET is
+# set, so an unconfigured fork/repo is never red.
 #
-# Config (repo → Settings → Secrets and variables → Actions):
-#   - Variable `DISPATCH_URL`    = https://<prod-ref>.supabase.co/functions/v1/dispatch-messages
+# Config (repo → Settings → Environments → live, which only `main` may use):
 #   - Secret   `DISPATCH_SECRET` = a strong shared secret; the SAME value set on the Supabase project
 #                                  (`supabase secrets set DISPATCH_SECRET=…`). Only this workflow and
 #                                  the function know it — it is the function's ONLY caller gate.
+# The address below is written HERE, not read from a repository variable: this job sends the secret
+# to it, and anyone who can push to the repository can edit a variable. Only a merge edits this file.
 #
 # Also required ON THE SUPABASE PROJECT (once, via `supabase secrets set`, NOT here) for push to
 # work: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT (generate with generateVapidKeys() in
@@ -36,15 +37,19 @@ jobs:
   dispatch:
     name: Dispatch due notifications
     runs-on: ubuntu-latest
+    environment:
+      name: live # its keys reach jobs on `main` only (KIT-985)
+      deployment: false # it holds keys; naming it is not a deploy
+    env:
+      DISPATCH_URL: https://hknmhkzumkjhylxclrcy.supabase.co/functions/v1/dispatch-messages
     steps:
       - name: Preflight — is the dispatcher configured?
         id: pre
         env:
-          DISPATCH_URL: ${{ vars.DISPATCH_URL }}
           DISPATCH_SECRET: ${{ secrets.DISPATCH_SECRET }}
         run: |
-          if [ -z "$DISPATCH_URL" ] || [ -z "$DISPATCH_SECRET" ]; then
-            echo "::notice::Dispatch not configured — set the DISPATCH_URL variable + DISPATCH_SECRET secret to enable. Skipping."
+          if [ -z "$DISPATCH_SECRET" ]; then
+            echo "::notice::Dispatch not configured — set DISPATCH_SECRET in the live environment to enable. Skipping."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -53,7 +58,6 @@ jobs:
       - name: POST dispatch-messages
         if: steps.pre.outputs.configured == 'true'
         env:
-          DISPATCH_URL: ${{ vars.DISPATCH_URL }}
           DISPATCH_SECRET: ${{ secrets.DISPATCH_SECRET }}
         run: |
           # The secret rides in a header (never in the URL, never logged). The function replies 200

@@ -5,9 +5,10 @@ name: DB Backup
 # read-only `backup_ro` role (see supabase/migrations/*_backup_role.sql) — never
 # the service-role/superuser.
 #
-# Until the repo secrets BACKUP_DATABASE_URL + BACKUP_GPG_PASSPHRASE are set
-# (docs/SERVICES.md), the job runs green but SKIPS. Trigger manually from the
-# Actions tab (workflow_dispatch) to test once configured.
+# Both keys live in the `live` environment, which only `main` may use. Until
+# BACKUP_DATABASE_URL + BACKUP_GPG_PASSPHRASE are set there (docs/SERVICES.md), the
+# job runs green but SKIPS. Trigger manually from the Actions tab
+# (workflow_dispatch, on main) to test once configured.
 
 on:
   schedule:
@@ -22,6 +23,9 @@ jobs:
   backup:
     name: Encrypted pg_dump → artifact
     runs-on: ubuntu-latest
+    environment:
+      name: live # its keys reach jobs on `main` only (KIT-985)
+      deployment: false # it holds keys; naming it is not a deploy
     steps:
       - name: Preflight — are backup secrets configured?
         id: pre

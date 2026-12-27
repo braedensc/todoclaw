@@ -113,7 +113,8 @@ are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-002
    - Import the GitHub repo (OAuth). Framework preset: Vite; build `npm run build`; output
      `dist`. `vercel.json` already sets the security headers/CSP.
    - Add **production env vars**: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (cloud values).
-3. **GitHub Actions secrets** (repo → Settings → Secrets → Actions) — enables weekly backups:
+3. **GitHub Actions secrets** (repo → Settings → Environments → **`live`**, which only `main` may
+   use, so a branch's workflow never sees them) — enables weekly backups:
 
    | Secret | Value |
    |---|---|
@@ -207,11 +208,11 @@ morning/evening hour, quiet-hours aware) and sends. Like keep-alive/backup the w
 and secret from Vault **by name** (`dispatch_messages_url`, `dispatch_secret`) and no-ops until the
 owner creates both. See [`INVENTORY.md`](INVENTORY.md) §4a for the full job/migration roster.
 
-**GitHub Actions** (repo → Settings → Secrets and variables → Actions):
+**GitHub Actions** (repo → Settings → Environments → **`live`**). The address it posts to is written
+in `notify.yml` itself: the job sends the secret there, and a variable could be edited without a merge:
 
 | Name              | Kind     | Value                                                                                                         |
 | ----------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
-| `DISPATCH_URL`    | Variable | `https://<prod-ref>.supabase.co/functions/v1/dispatch-messages`                                               |
 | `DISPATCH_SECRET` | Secret   | a strong random string — the function's ONLY caller gate. Set the SAME value on the Supabase project (below). |
 
 **Supabase project** (once, via `supabase secrets set` — never committed; the hook blocks `.env*`):
@@ -237,12 +238,12 @@ Functions** to the prod project after every **green CI run on `main`** (`workflo
 success gate; `migrate` → `deploy-functions` sequential, so a failed migration blocks the function
 deploy). Replaces the by-hand `supabase db push` / `supabase functions deploy`.
 
-### Config (repo → Settings → Secrets and variables → Actions)
+### Config (secrets: repo → Settings → Environments → `live`; the variable: Settings → Secrets and variables → Actions)
 
 | Name | Kind | Status | Value |
 |---|---|---|---|
 | `BACKUP_DATABASE_URL` | Secret | ✅ already set | **Reused** for migrations (`db push`) — same session-pooler URL the backup job uses (`postgres` user, port 5432, `?sslmode=require`; the free pooler forces one user for read+write). No new secret needed. |
-| `SUPABASE_ACCESS_TOKEN` | Secret | ✅ set 2026-07-02 | a Supabase **personal access token** — dashboard → **Account → Access Tokens → Generate new token**. Authenticates the function deploy (Management API); not a DB credential. |
+| `SUPABASE_ACCESS_TOKEN` | Secret | ✅ already set | a Supabase **personal access token** — dashboard → **Account → Access Tokens → Generate new token**. Authenticates the function deploy (Management API); not a DB credential. Scope it to this one project, with **Edge Functions: Read and write** and nothing else, for one year. After its last day every deploy stops at the functions, so make the next one in time. |
 | `SUPABASE_PROJECT_REF` | Variable | ✅ already set | the prod project ref (`hknmhkzumkjhylxclrcy`). |
 
 All three are now set, and the pipeline has deployed successfully (functions live 2026-07-02). Before

@@ -117,7 +117,7 @@ supabase secrets set AI_SPEND_ALERT_WEBHOOK_URL=https://hooks.slack.com/...  # O
 #   per-user spend alert. Slack or Discord incoming-webhook URL (or any receiver). Unset ⇒ alerts
 #   are silently off. Server-only — never a VITE_* var / never in the bundle (it's not a frontend var).
 supabase secrets set DISPATCH_SECRET=...          # notify.yml's shared caller gate (ADR-0031); ALSO
-#   set as a GitHub Actions secret of the same name.
+#   set on GitHub under the same name: Settings → Environments → live, not the repository's secrets.
 supabase secrets set VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com
 #   Web Push (ADR-0031). Generate the pair with generateVapidKeys() in _shared/web-push.ts. Unset ⇒
 #   push skipped (messages still persist to the inbox). VAPID_PUBLIC_KEY also ships to the frontend as

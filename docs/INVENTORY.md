@@ -55,7 +55,7 @@ if public sign-up is ever opened — it isn't).
 
 ## 3. Secrets & configuration variables
 
-The master roster of all 31 variables, grouped by **where each is stored**. "Kind" is
+The master roster of all 30 variables, grouped by **where each is stored**. "Kind" is
 **secret** (never expose) vs **public/config** (safe to ship — RLS + server-side gates are the real
 guards). Values live only in the store named; this table is names + purpose.
 
@@ -65,7 +65,7 @@ guards). Values live only in the store named; this table is names + purpose.
 | `Vercel env` | Vercel → Project → Settings → Environment Variables (baked into the frontend build) |
 | `.env.local` | local dev only, gitignored (mirror of the `Vercel env` values, local Supabase) |
 | `Supabase secret` | `supabase secrets set …` on the prod project (Edge Functions) — **never in CI/repo** |
-| `GH secret` / `GH var` | GitHub → Settings → Secrets and variables → Actions |
+| `GH secret` / `GH var` | The four live keys (§3e): GitHub → Settings → Environments → `live`. All others: GitHub → Settings → Secrets and variables → Actions |
 | `platform` | auto-injected into every Edge Function by Supabase (you never set these) |
 | `build` | auto-injected by Vercel at build time (you never set these) |
 
@@ -105,9 +105,12 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 | `SUPABASE_SERVICE_ROLE_KEY` | **secret** | RLS-bypass admin key. Fenced to `_shared/admin.ts`; never in frontend/CI. Has **no table DML** — all system access goes through `SECURITY DEFINER` RPCs |
 
 ### 3e. GitHub Actions — Secrets
+The four marked **secret** are kept in the `live` environment, which only `main` may use. A key kept
+on the repository itself can be read by a workflow on any branch.
+
 | Variable | Kind | Used by | Purpose / notes |
 |---|---|---|---|
-| `BACKUP_DATABASE_URL` | **secret** | backup + deploy + cron-health | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations and the cron health check reuse it |
+| `BACKUP_DATABASE_URL` | **secret** | backup + deploy + cron-health + migration-drift | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations, the cron health check and the drift check reuse it |
 | `BACKUP_GPG_PASSPHRASE` | **secret** | backup | AES-256 passphrase to encrypt the weekly dump. **Lose it ⇒ backups undecryptable** |
 | `SUPABASE_ACCESS_TOKEN` | **secret** | deploy | Supabase personal access token for the function-deploy Management API |
 | `SUPABASE_ANON_KEY` | public value, stored as secret | keepalive + frontend-uptime | Prod anon key (secret only for log-masking hygiene) |
@@ -118,7 +121,6 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 |---|---|---|---|
 | `SUPABASE_PROJECT_REF` | public | deploy | Prod ref `hknmhkzumkjhylxclrcy` — selects the project to deploy |
 | `SUPABASE_URL` | public | keepalive + frontend-uptime | Prod project URL for the anti-pause ping and the uptime check |
-| `DISPATCH_URL` | public | notify | `…/functions/v1/dispatch-messages` endpoint, POSTed hourly by the **backup** workflow. The primary per-minute tick is pg_cron, which reads the same URL from Vault as `dispatch_messages_url` (§4a) |
 | `PR_CONFLICT_PAGE_TO` | public, optional — **not set on this repo** | pr-conflict-monitor | Logins or `org/team`, comma-separated, paged on a conflict. Listed here because the monitor reads it, not because it exists: unset ⇒ the PR's author when that is a person, else a person who owns the repo, which on this user-owned repo reaches the owner. Set it only to page someone else |
 
 ### 3g. Local-dev / inactive (listed for completeness — not provisioned)
@@ -134,8 +136,8 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 - `VITE_SUPABASE_URL` = `SUPABASE_URL` (platform + `GH var`)
 - `VITE_SUPABASE_ANON_KEY` = `SUPABASE_ANON_KEY` (platform + `GH secret`)
 - `VITE_VAPID_PUBLIC_KEY` = `VAPID_PUBLIC_KEY` (public half of the VAPID trio)
-- `DISPATCH_SECRET` is the **one** value that must be set **identically** in two stores (`Supabase secret` + `GH secret`)
-- `BACKUP_DATABASE_URL` is one secret used by three jobs (backup and cron-health read, deploy's migrate writes)
+- `DISPATCH_SECRET` is the **one** value that must be set **identically** in two stores (`Supabase secret` + `GH secret`, there in the `live` environment)
+- `BACKUP_DATABASE_URL` is one secret used by five jobs (backup, cron-health and both jobs of migration-drift read, deploy's migrate writes)
 
 ### The true secrets (rotate immediately if exposed)
 `ANTHROPIC_API_KEY` · `SUPABASE_SERVICE_ROLE_KEY` · `VAPID_PRIVATE_KEY` · `DISPATCH_SECRET` ·
@@ -182,7 +184,7 @@ Down path for any job: `select cron.unschedule('<job name>');`.
 |---|---|---|---|
 | `17 8 * * *` daily | `keepalive.yml` | One REST ping so the free Supabase project never pauses (401/403 = healthy) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |
 | `23 9 * * 0` weekly (Sunday) | `backup.yml` | Encrypted `pg_dump` of `public` → AES-256 GPG artifact (90-day retention) | `BACKUP_DATABASE_URL` + `BACKUP_GPG_PASSPHRASE` (secrets) |
-| `0 * * * *` hourly | `notify.yml` | **Redundant backup only** (per its own header): POSTs the same `dispatch-messages` function the pg_cron tick drives. `claim_message` dedupes per (user, day, kind), so the pair can never double-send | `DISPATCH_URL` (var) + `DISPATCH_SECRET` (secret) |
+| `0 * * * *` hourly | `notify.yml` | **Redundant backup only** (per its own header): POSTs the same `dispatch-messages` function the pg_cron tick drives. `claim_message` dedupes per (user, day, kind), so the pair can never double-send | `DISPATCH_SECRET` (secret) |
 | `7,27,47 * * * *` every 20 min | `pr-conflict-monitor.yml` | Labels a newly conflicted PR and pages a person at once (`--max-fix-requests 0` — nothing here answers a fix request), escalates one that stays conflicted, and clears stale labels | `PR_CONFLICT_PAGE_TO` (var, optional) |
 | `7,22,37,52 * * * *` | `frontend-uptime.yml` ("App uptime check") | Asks the page **and** the back end whether people can use the app. One issue when it is down, one comment when it is back (`scripts/check-app-up.mjs`) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |
 | `*/15 * * * *` | `cron-health.yml` ("Cron health check") | Opens an issue when the pg_cron jobs or their calls fail (not while the back end is down), and warns when the database reaches 70, 90 and 100 percent of the free plan's 500 MB | `BACKUP_DATABASE_URL` (secret) |
@@ -248,7 +250,8 @@ renamed file is scanned too.
 |---|---|
 | A frontend/public var (`VITE_*`) | Vercel env (prod) + your `.env.local` (local) |
 | A server secret (Anthropic key, VAPID, dispatch, owner id, webhook) | `supabase secrets set …` on the prod project |
-| A CI/backup/deploy secret or variable | GitHub → Settings → Secrets and variables → Actions |
+| A live key: backup, deploy or reminders (§3e) | GitHub → Settings → Environments → `live`. **Never** the repository's own secrets: every branch can read those |
+| Another CI secret, or a variable | GitHub → Settings → Secrets and variables → Actions |
 | AI budget caps / rate limits / models | **live knobs** — Admin panel → Guardrails (`app_config` via the `set_config` action; models are allowlisted per feature). No deploy. Fallback defaults live in `_shared/guardrails-constants.ts`; the $0.20 per-call ceiling stays a fixed rail hardcoded in TS + two SQL migrations — change all if ever touched |
 | Auth policy (signups off, email confirm, redirect URLs) | Supabase → Authentication |
 | Security response headers / CSP | `vercel.json` |

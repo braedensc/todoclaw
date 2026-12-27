@@ -34,6 +34,9 @@ jobs:
     name: Check pg_cron / dispatch health
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment:
+      name: live # its keys reach jobs on `main` only (KIT-985)
+      deployment: false # it holds keys; naming it is not a deploy
     steps:
       - name: Preflight — is the DB URL configured?
         id: pre
