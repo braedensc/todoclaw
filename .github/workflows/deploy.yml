@@ -11,7 +11,10 @@ name: Deploy (prod)
 #     went green on the exact merged commit. `branches: [main]` filters on the CI run's
 #     head_branch: a pull_request CI run's head_branch is the PR's SOURCE branch (e.g.
 #     `feat/x`), so PR-branch CI is excluded; only the push-to-main CI run (head_branch ==
-#     main) matches. If two PRs conflict semantically and main's CI goes red, deploy is skipped.
+#     main) matches. That only compares a NAME: a fork's branch can be called main, and so can a
+#     tag here. So the gate below also refuses a pull request's run, any run that is not this
+#     repository's own, and any commit that is not on main.
+#     If two PRs conflict semantically and main's CI goes red, deploy is skipped.
 #   • A SUPERSEDED run skips GREEN. Two PRs merging seconds apart finish CI out of order, so the
 #     OLDER commit's deploy can queue behind the newer one (`cancel-in-progress: false` is correct
 #     — an in-flight `db push` must never be interrupted) and then run against a tree predating a
@@ -20,6 +23,9 @@ name: Deploy (prod)
 #     prod is un-migrated when the newer run had already shipped everything. (2026-08-18: #360/#361
 #     merged 19s apart → false-alarm issue #362.) The gate now compares the resolved SHA against
 #     main and skips when it is already an ancestor.
+#   • A commit that is NOT ON MAIN fails RED, and so does a gate that can't read where main is
+#     (after about two minutes of asking). Nothing is deployed then, and deploy-failure-alert.yml
+#     says so. Was: anything but "superseded" went on to deploy.
 #   • Jobs are SEQUENTIAL: migrate → deploy-functions (`needs:`). If `db push` errors, the
 #     function deploy is skipped (no `if: always()` / `continue-on-error` downstream — do NOT
 #     add one, or you re-enable deploys after a failed migration/CI).
@@ -34,7 +40,7 @@ name: Deploy (prod)
 #   data-lossy change, restore from the weekly encrypted backup instead (take an on-demand backup
 #   BEFORE a risky migration). `vercel rollback` reverts the frontend independently.
 #
-# ── Config (repo → Settings → Secrets and variables → Actions) ────────────────────────
+# ── Config (secrets: repo → Settings → Environments → live, which only `main` may use) ─
 #   Migrations:
 #     • Secret   BACKUP_DATABASE_URL   = the prod SESSION-POOLER connection string (IPv4,
 #                                        `postgres` user, `?sslmode=require`). REUSED from the
@@ -86,9 +92,14 @@ jobs:
     # The `github.ref == main` guard closes the hole where `gh workflow run deploy.yml --ref
     # <any-branch>` could push an unreviewed, CI-failing branch straight to prod. For extra
     # safety, wire an `environment: production` with a required reviewer in repo settings.
+    # A CI run on main is started by a push, or by hand (dependabot-merge.yml does that after it
+    # merges). A pull request's run never deploys, whatever its branch is called.
     if: >-
-      github.event.workflow_run.conclusion == 'success' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' ||
+        github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       stale: ${{ steps.stale.outputs.stale }}
@@ -107,35 +118,62 @@ jobs:
           [ -n "$sha" ] || { echo "::error::could not resolve a commit SHA to deploy"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Is this deploy already superseded?
+      - name: Is this commit on main, and already superseded?
         id: stale
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           SHA: ${{ steps.resolve.outputs.sha }}
         run: |
-          # compare/BASE...HEAD reports HEAD relative to BASE, so `main` being "ahead" of the commit
-          # we resolved means a newer commit is already on main and its own deploy has run (or will).
-          # Re-running this older tree can only regress prod or fail on migration history, so skip.
-          # FAIL-OPEN: any API hiccup leaves stale=false and the deploy proceeds as before — a
-          # transient blip must never silently withhold a legitimate deploy.
-          status=$(gh api "repos/${{ github.repository }}/compare/$SHA...main" --jq '.status' 2>/dev/null || echo unknown)
-          if [ "$status" = "ahead" ]; then
-            echo "::notice::$SHA is behind main — a newer deploy already covers it; skipping this superseded run."
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "resolved commit is current (compare status: $status) — deploying."
-            echo "stale=false" >> "$GITHUB_OUTPUT"
-          fi
+          # compare/BASE...HEAD reports HEAD relative to BASE. BASE is the commit we resolved, HEAD is
+          # where the branch main points now, read as refs/heads/main so that no tag can stand in.
+          #   identical → it is main's newest commit: deploy.
+          #   ahead     → main has moved on, and the newer commit's own deploy has run (or will).
+          #               Re-running this older tree can only regress prod or fail on migration
+          #               history, so skip GREEN.
+          #   else      → main does not hold this commit, so nobody merged it: fail.
+          # FAIL-CLOSED: an answer that can't be read is asked for again, and then fails too. That
+          # is loud (deploy-failure-alert.yml) and cheap: re-run the workflow.
+          status=unreadable
+          for wait in 5 15 30 60 0; do
+            if main=$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha' 2>/dev/null) &&
+              status=$(gh api "repos/$REPO/compare/$SHA...$main" --jq '.status' 2>/dev/null); then
+              break
+            fi
+            status=unreadable
+            sleep "$wait"
+          done
+          case "$status" in
+            identical)
+              echo "$SHA is main's newest commit — deploying."
+              echo "stale=false" >> "$GITHUB_OUTPUT"
+              ;;
+            ahead)
+              echo "::notice::$SHA is behind main — a newer deploy already covers it; skipping this superseded run."
+              echo "stale=true" >> "$GITHUB_OUTPUT"
+              ;;
+            unreadable)
+              echo "::error::could not compare $SHA with main, so nothing was deployed. Re-run this workflow."
+              exit 1
+              ;;
+            *)
+              echo "::error::$SHA: this commit is not on main (compare status: $status). Nothing was deployed."
+              exit 1
+              ;;
+          esac
 
   migrate:
     name: Apply migrations to prod
     needs: gate
-    # A superseded deploy skips GREEN (see the gate's staleness check). Skipping this job also skips
+    # A superseded deploy skips GREEN (see the gate's last step). Skipping this job also skips
     # deploy-functions via its `needs: migrate`, leaving prod exactly as the newer deploy left it.
     # This is NOT `if: always()` — a FAILED migrate still blocks the function deploy, as documented.
     if: needs.gate.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10 # a hung db push aborts (releasing any DB lock) instead of wedging deploys
+    environment:
+      name: live # its keys reach jobs on `main` only (KIT-985)
+      deployment: false # it holds keys; naming it is not a deploy
     steps:
       - name: Preflight — is the DB URL configured?
         id: pre
@@ -146,7 +184,7 @@ jobs:
           if [ -z "$SUPABASE_DB_URL" ]; then
             # Past first-seed: a missing URL FAILS the job (was: skip-green). A silent skip left prod
             # un-migrated while the run went green and functions shipped against the old schema.
-            echo "::error::BACKUP_DATABASE_URL is not set — cannot apply migrations. Set it (Settings → Secrets → Actions) and re-run Deploy (prod)."
+            echo "::error::BACKUP_DATABASE_URL is not set — cannot apply migrations. Set it (Settings → Environments → live) and re-run Deploy (prod)."
             exit 1
           fi
           echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -193,6 +231,9 @@ jobs:
     needs: [gate, migrate]
     runs-on: ubuntu-latest
     timeout-minutes: 15 # bundling can take a few minutes; bound it so a hang can't hold the lock
+    environment:
+      name: live # its keys reach jobs on `main` only (KIT-985)
+      deployment: false # it holds keys; naming it is not a deploy
     steps:
       - name: Preflight — is the access token configured?
         id: pre
@@ -203,7 +244,7 @@ jobs:
           if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_REF" ]; then
             # Past first-seed: a missing token/ref FAILS the job (was: skip-green) so a rotated
             # credential can't leave prod silently running the stale function bundle on a green run.
-            echo "::error::SUPABASE_ACCESS_TOKEN / SUPABASE_PROJECT_REF not set — cannot deploy functions. Set them (Settings → Secrets/Variables → Actions) and re-run Deploy (prod)."
+            echo "::error::SUPABASE_ACCESS_TOKEN / SUPABASE_PROJECT_REF not set — cannot deploy functions. Set the token in Settings → Environments → live and the ref in Settings → Variables → Actions, then re-run Deploy (prod)."
             exit 1
           fi
           echo "configured=true" >> "$GITHUB_OUTPUT"
