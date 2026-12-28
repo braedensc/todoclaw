@@ -9,6 +9,7 @@ import { fmtFrequency } from '../../lib/recurring'
 import { SchedulePanel } from '../schedule/SchedulePanel'
 import { useTimeZone } from '../schedule/use-time-zone'
 import type { SheetDraftStore } from './add-drafts'
+import { registerReloadBlocker } from '../../lib/app-update'
 
 // AddTaskForm — the mobile "add a task" form (rendered inside MobileAddSheet's bottom sheet).
 // Reworked ground-up from the full-screen takeover after the 2026-07-08 feedback round:
@@ -26,7 +27,8 @@ import type { SheetDraftStore } from './add-drafts'
 //    ("add water the plants tomorrow, urgent, daily" — BabyClaw phrases, places, and schedules it).
 //
 // The form remounts on each sheet open (BottomSheet renders nothing while closed), so useState
-// initializers reset the draft/selection with no reset-in-effect.
+// initializers reset the draft/selection with no reset-in-effect. After a failed save they fill it
+// with what was typed instead (`drafts`).
 
 function display(key: QuadrantKey) {
   const c = QUADRANT_CENTER[key]
@@ -93,6 +95,8 @@ export function AddTaskForm({
   useEffect(() => {
     if (restored) drafts?.remove(restored)
   }, [drafts, restored])
+  // Given-back words exist nowhere else: no self-update while the form holds them.
+  useEffect(() => (restored ? registerReloadBlocker(() => true) : undefined), [restored])
   const [text, setText] = useState(restored?.text ?? '')
   const [selected, setSelected] = useState<QuadrantKey | null>(
     restored?.quadrant ?? defaultQuadrant,

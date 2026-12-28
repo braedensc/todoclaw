@@ -63,7 +63,7 @@ export type NewTask =
 // column) resolved silently, so the change just "didn't happen" with no signal. No consumer wires
 // its own onError, so the guard lives here at the shared write path: a failed write can never again
 // look like a no-op, wherever it was triggered from (grid drag, list slider, cluster popup, add).
-export function useAddTask() {
+export function useAddTask({ awaitList = true }: { awaitList?: boolean } = {}) {
   const qc = useQueryClient()
   const toast = useToast()
   return useMutation({
@@ -117,7 +117,9 @@ export function useAddTask() {
     onSuccess: (_created, _input, context) => {
       // Somebody who was told "not saved yet" is told when that has changed.
       if (context?.waited) toast('Task saved ✓')
-      return qc.invalidateQueries({ queryKey: TASKS_KEY })
+      // `awaitList: false` settles the add as soon as it is saved, however slowly the list reloads.
+      const reloaded = qc.invalidateQueries({ queryKey: TASKS_KEY })
+      return awaitList ? reloaded : undefined
     },
     onError: () => toast("Couldn't add that task — try again.", 'error'),
   })

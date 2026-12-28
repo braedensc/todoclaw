@@ -20,7 +20,7 @@ transport. (Task UI now lives in the per-view feature folders — `grid`, `list`
 
 - **`WaitingAddsNotice.tsx`** — says that a new task is not saved yet while the device is
   offline, and keeps the installed app from reloading itself meanwhile. The add forms keep
-  their words outside themselves (`../shell/add-drafts.tsx`) so a failed save loses nothing.
+  their words outside themselves (`../shell/add-drafts.ts`) so a failed save loses nothing.
 
 ## Out of scope here (later stages)
 

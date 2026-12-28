@@ -44,7 +44,8 @@ export function MobileAddSheet({
   onClose: () => void
 }) {
   const { data: tasks } = useTasks()
-  const addTask = useAddTask()
+  // "Added to …" follows the save itself, not the reload of the list.
+  const addTask = useAddTask({ awaitList: false })
   const timeZone = useTimeZone()
   const reminderWrites = useTaskReminderWrites()
   const reminderDefault = effectiveReminderDefault(
