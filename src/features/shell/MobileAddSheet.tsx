@@ -5,6 +5,8 @@ import type { Recurring } from '../../types/task'
 import { placeInQuadrant } from '../../lib/quadrant-summary'
 import { BottomSheet } from '../../components/BottomSheet'
 import { AddTaskForm } from './AddTaskForm'
+import { useAddDrafts, type SheetDraft } from './add-drafts'
+import { useToast } from '../../components/use-toast'
 import { useUserSchedule } from '../schedule/use-user-schedule'
 import { useTimeZone } from '../schedule/use-time-zone'
 import { useTaskReminderWrites } from '../reminders/use-task-reminders'
@@ -23,7 +25,9 @@ import { effectiveReminderDefault } from '../reminders/reminder-offsets'
 // this sheet and open the chat.
 //
 // `defaultQuadrant` pre-selects the quadrant the user is already looking at (use-quadrant-focus).
-// `onAdded` reports the destination up so App can flash the "Added to …" confirmation.
+// `onAdded` reports the destination up so App can flash the "Added to …" confirmation. It is
+// called only once the task is saved; the sheet itself closes at once. If the save fails, what was
+// typed is kept and fills the form the next time it opens (add-drafts).
 
 export function MobileAddSheet({
   open,
@@ -47,6 +51,8 @@ export function MobileAddSheet({
     useUserSchedule().data?.config.notifications?.reminderDefaultMinutes,
   )
   const inputRef = useRef<HTMLInputElement>(null)
+  const { sheet: drafts } = useAddDrafts()
+  const toast = useToast()
 
   // Manual add → placed task. Collision-resolve the quadrant center against existing placed
   // tasks; Repeats and Due (date + optional time) ship on the same insert; a timed task with a
@@ -64,8 +70,20 @@ export function MobileAddSheet({
   ) => {
     const placed = (tasks ?? []).filter((t) => !t.staged)
     const { x, y } = placeInQuadrant(dest, placed, { timeZone })
-    addTask.mutate(
-      {
+    const draft: SheetDraft = {
+      text,
+      quadrant: dest,
+      recurring,
+      ongoing,
+      due,
+      dueTime,
+      reminderMinutes,
+      startDate,
+    }
+    // The promise, not mutate()'s callbacks: those run only for the latest call and only while
+    // mounted, and several adds can wait for the connection at once.
+    addTask
+      .mutateAsync({
         text,
         x,
         y,
@@ -75,16 +93,20 @@ export function MobileAddSheet({
         due,
         due_time: dueTime,
         start_date: startDate,
-      },
-      {
-        onSuccess: (created) => {
+      })
+      .then(
+        (created) => {
           if (dueTime) {
             for (const m of reminderMinutes) reminderWrites.add(created.id, m)
           }
+          onAdded?.(dest)
         },
-      },
-    )
-    onAdded?.(dest)
+        () => {
+          drafts.keep(draft)
+          // Takes the place of the shared mutation's notice: it says where the words went.
+          toast('Couldn’t add that task. Your words will be in the add form again.', 'error')
+        },
+      )
     onClose()
   }
 
@@ -102,6 +124,7 @@ export function MobileAddSheet({
         <AddTaskForm
           defaultQuadrant={defaultQuadrant}
           onAdd={handleAdd}
+          drafts={drafts}
           reminderDefault={reminderDefault}
           inputRef={inputRef}
           onOpenChat={

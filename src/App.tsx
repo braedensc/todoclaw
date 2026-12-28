@@ -12,6 +12,8 @@ import { MobileBottomNav } from './features/shell/MobileBottomNav'
 import { MoreSheet } from './features/shell/MoreSheet'
 import { RotateGridHint } from './features/shell/RotateGridHint'
 import { MobileAddSheet } from './features/shell/MobileAddSheet'
+import { AddDraftsProvider } from './features/shell/AddDraftsProvider'
+import { WaitingAddsNotice } from './features/tasks/WaitingAddsNotice'
 import { useQuadrantFocus } from './features/shell/use-quadrant-focus'
 import { useGridOnly } from './features/shell/use-grid-only'
 import { useIsMobile } from './hooks/use-is-mobile'
@@ -929,7 +931,10 @@ export default function App() {
         ) : session && !recovering ? (
           // AppShell owns the full-width layout (its own centered column + the chat push-drawer).
           <ErrorBoundary>
-            <AppShell />
+            <AddDraftsProvider>
+              <AppShell />
+              <WaitingAddsNotice />
+            </AddDraftsProvider>
           </ErrorBoundary>
         ) : (
           // The mascot's front door (style mix, login pass): centered masthead wordmark — no

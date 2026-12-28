@@ -34,7 +34,8 @@ const updateMutate = vi.fn()
 const softDeleteMutate = vi.fn()
 const markDoneMutate = vi.fn()
 const logWorkMutate = vi.fn()
-const addMutate = vi.fn()
+// Never settles: what follows a save is tested in add-task-saving.test.tsx.
+const addMutate = vi.fn((_input: unknown) => new Promise<never>(() => {}))
 let tasksFixture: Task[] = []
 let doneTodayFixture: Record<string, boolean> = {}
 
@@ -45,7 +46,7 @@ vi.mock('../tasks/use-tasks', () => ({
     mutateAsync: async (vars: unknown) => updateMutate(vars),
   }),
   useSoftDeleteTask: () => ({ mutate: softDeleteMutate }),
-  useAddTask: () => ({ mutate: addMutate }),
+  useAddTask: () => ({ mutateAsync: addMutate }),
 }))
 vi.mock('../done/use-history', () => ({
   useMarkTaskDone: () => ({ mutate: markDoneMutate }),

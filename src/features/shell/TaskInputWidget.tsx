@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, SetStateAction } from 'react'
 import { useAddTask } from '../tasks/use-tasks'
 import { useClickOutside } from '../../hooks/use-click-outside'
 import type { Recurring } from '../../types/task'
@@ -10,6 +10,7 @@ import { useTaskReminderWrites } from '../reminders/use-task-reminders'
 import { effectiveReminderDefault } from '../reminders/reminder-offsets'
 import type { GridApi } from '../grid/use-grid'
 import { NewItemStrip } from './NewItemStrip'
+import { EMPTY_MANUAL_DRAFT, useAddDrafts, type ManualDraft } from './add-drafts'
 import { scheduleSummary } from './AddTaskForm'
 import type { ChatController } from '../ai/use-chat-controller'
 import { deriveBabyClawStatus, toolVerb } from './babyclaw-status'
@@ -205,18 +206,28 @@ function ManualInput({ grid, canPlace }: { grid: GridApi; canPlace: boolean }) {
     useUserSchedule().data?.config.notifications?.reminderDefaultMinutes,
   )
   const timeZone = useTimeZone()
-  const [text, setText] = useState('')
-  // Schedule DRAFT — the shared SchedulePanel (workshop 2026-07-09) writes here through its
-  // usual callback shapes; the whole draft ships on Add. One chip replaces the old Due+Repeat
-  // pair so the widget speaks the same vocabulary as every other schedule surface.
-  const [due, setDue] = useState<string | null>(null)
-  const [dueTime, setDueTime] = useState<string | null>(null)
-  const [recurring, setRecurring] = useState<Recurring | null>(null)
-  const [ongoing, setOngoing] = useState(false)
-  const [startDate, setStartDate] = useState<string | null>(null)
-  const [reminderMinutes, setReminderMinutes] = useState<number[]>(
-    reminderDefault != null ? [reminderDefault] : [],
-  )
+  // The words and the schedule DRAFT live above the widget (add-drafts), so they are still here
+  // after a switch to BabyClaw and back while a save waits or fails. The shared SchedulePanel
+  // (workshop 2026-07-09) writes here through its usual callback shapes; the whole draft ships on
+  // Add. One chip replaces the old Due+Repeat pair so the widget speaks the same vocabulary as
+  // every other schedule surface.
+  const [draft, setDraft] = useAddDrafts().manual
+  const { text, due, dueTime, recurring, ongoing, startDate, sending } = draft
+  const reminderMinutes =
+    draft.reminderMinutes ?? (reminderDefault != null ? [reminderDefault] : [])
+  function set<K extends keyof ManualDraft>(key: K, value: SetStateAction<ManualDraft[K]>) {
+    setDraft((d) => ({
+      ...d,
+      [key]: typeof value === 'function' ? value(d[key]) : value,
+    }))
+  }
+  const setText = (v: string) => set('text', v)
+  const setDue = (v: string | null) => set('due', v)
+  const setDueTime = (v: string | null) => set('dueTime', v)
+  const setRecurring = (v: SetStateAction<Recurring | null>) => set('recurring', v)
+  const setOngoing = (v: boolean) => set('ongoing', v)
+  const setStartDate = (v: string | null) => set('startDate', v)
+  const setReminderMinutes = (v: number[]) => set('reminderMinutes', v)
   const [scheduleOpen, setScheduleOpen] = useState(false)
 
   // Card-in-place (B2): a just-added task surfaces as a draggable card that REPLACES the input
@@ -228,35 +239,47 @@ function ManualInput({ grid, canPlace }: { grid: GridApi; canPlace: boolean }) {
   function handleAdd(e: FormEvent) {
     e.preventDefault()
     const trimmed = text.trim()
-    if (!trimmed) return
+    if (!trimmed || sending) return
     // A time never ships without a date (DB CHECK) — the control disables it, this guards it.
     const dt = due ? dueTime : null
-    addTask.mutate(
-      {
+    const sent: ManualDraft = { ...draft, sending: true }
+    setDraft(sent)
+    // The promise, not mutate()'s callbacks: those do not run once this has unmounted.
+    addTask
+      .mutateAsync({
         text: trimmed,
         due,
         due_time: dt,
         recurring,
         ongoing,
         start_date: startDate,
-      },
-      {
-        onSuccess: (created) => {
+      })
+      .then(
+        (created) => {
           // A timed task gets its chosen reminders right after creation (the task must exist first —
           // reminders FK its id). Recurring included: the reminder now leads each occurrence.
           if (dt) {
             for (const m of reminderMinutes) reminderWrites.add(created.id, m)
           }
-          setText('')
-          setDue(null)
-          setDueTime(null)
-          setReminderMinutes(reminderDefault != null ? [reminderDefault] : [])
-          setRecurring(null)
-          setOngoing(false)
-          setStartDate(null)
+          // Clear what was sent; what was changed while it was on its way stays.
+          setDraft((now) => {
+            const kept = <K extends keyof ManualDraft>(key: K) =>
+              now[key] === sent[key] ? EMPTY_MANUAL_DRAFT[key] : now[key]
+            return {
+              text: kept('text'),
+              due: kept('due'),
+              dueTime: kept('dueTime'),
+              recurring: kept('recurring'),
+              ongoing: kept('ongoing'),
+              startDate: kept('startDate'),
+              reminderMinutes: kept('reminderMinutes'),
+              sending: false,
+            }
+          })
         },
-      },
-    )
+        // The words stay for another try; the shared mutation has said that it failed.
+        () => set('sending', false),
+      )
   }
 
   return (
@@ -314,8 +337,10 @@ function ManualInput({ grid, canPlace }: { grid: GridApi; canPlace: boolean }) {
                   onSetStartDate={setStartDate}
                   reminderOffsets={reminderMinutes}
                   onToggleReminder={(m) =>
-                    setReminderMinutes((cur) =>
-                      cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m],
+                    setReminderMinutes(
+                      reminderMinutes.includes(m)
+                        ? reminderMinutes.filter((x) => x !== m)
+                        : [...reminderMinutes, m],
                     )
                   }
                   onClearReminders={() => setReminderMinutes([])}
@@ -326,7 +351,7 @@ function ManualInput({ grid, canPlace }: { grid: GridApi; canPlace: boolean }) {
           </ChipPopover>
           <button
             type="submit"
-            disabled={addTask.isPending || !text.trim()}
+            disabled={sending || !text.trim()}
             className="rounded-lg bg-primary px-3.5 py-1.5 text-sm font-medium text-on-accent hover:opacity-90 disabled:opacity-50"
           >
             Add

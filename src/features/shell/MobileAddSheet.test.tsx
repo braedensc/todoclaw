@@ -11,11 +11,12 @@ import { MobileAddSheet } from './MobileAddSheet'
 import { quadrantMeta } from '../../lib/quadrants'
 
 let tasksData: Task[] = []
-const addMutate = vi.fn()
+// Never settles: what follows a save is tested in add-task-saving.test.tsx.
+const addMutate = vi.fn((_input: unknown) => new Promise<never>(() => {}))
 
 vi.mock('../tasks/use-tasks', () => ({
   useTasks: () => ({ data: tasksData }),
-  useAddTask: () => ({ mutate: addMutate }),
+  useAddTask: () => ({ mutateAsync: addMutate }),
 }))
 
 // AddTaskForm renders DueTimezoneHint (useUserSchedule → useQuery). Mock it with the HOST's own

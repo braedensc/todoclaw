@@ -39,6 +39,9 @@ const { recoveryLandingMock } = vi.hoisted(() => ({
   recoveryLandingMock: { kind: 'none' } as { kind: 'none' | 'recovery' | 'dead-link' },
 }))
 vi.mock('./lib/recovery-landing', () => ({ recoveryLanding: recoveryLandingMock }))
+// Reads the mutation cache, and these shell tests run with no QueryClientProvider. Its own
+// behavior is tested in features/shell/add-task-saving.test.tsx.
+vi.mock('./features/tasks/WaitingAddsNotice', () => ({ WaitingAddsNotice: () => null }))
 vi.mock('./features/tasks/use-tasks', () => ({
   useAddTask: () => ({ mutate: vi.fn(), isPending: false }),
   // GridView (the default tab) reads/mutates tasks; stub them so the shell renders.

@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { useToast } from '../../components/use-toast'
 import { TaskSchema, type Recurring, type Task } from '../../types/task'
+import { ADD_TASK_KEY } from './add-task-key'
 
 const TASKS_KEY = ['tasks'] as const
 
@@ -66,6 +67,9 @@ export function useAddTask() {
   const qc = useQueryClient()
   const toast = useToast()
   return useMutation({
+    mutationKey: ADD_TASK_KEY,
+    // Read at the call: offline, TanStack holds the insert back until the connection returns.
+    onMutate: () => ({ waited: !onlineManager.isOnline() }),
     mutationFn: async (input: NewTask) => {
       const parsed: {
         text: string
@@ -110,7 +114,11 @@ export function useAddTask() {
       if (error) throw error
       return TaskSchema.parse(data)
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: TASKS_KEY }),
+    onSuccess: (_created, _input, context) => {
+      // Somebody who was told "not saved yet" is told when that has changed.
+      if (context?.waited) toast('Task saved ✓')
+      return qc.invalidateQueries({ queryKey: TASKS_KEY })
+    },
     onError: () => toast("Couldn't add that task — try again.", 'error'),
   })
 }
