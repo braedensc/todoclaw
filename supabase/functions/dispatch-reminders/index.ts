@@ -2,7 +2,7 @@
 // EVERY MINUTE by the pg_cron job (20260709033335_task_reminders_pipeline.sql) with the shared
 // DISPATCH_SECRET header — same gate as dispatch-messages, nothing else may trigger it. It expires
 // stale reminders (one-off rows retire, recurring rows advance), reads the fresh due ones
-// (due_task_reminders excludes deleted tasks and one-off done-today tasks; recurring rows fire on a
+// (due_task_reminders excludes deleted tasks and finished one-off tasks; recurring rows fire on a
 // fixed cadence regardless of completion), claims each row exactly-once (for a one-off the sent_at
 // UPDATE is the send lock; for a recurring row the claim ADVANCES fire_at to the next occurrence and
 // that advance IS the lock — an overlapping run re-reads the future fire_at and skips), records the

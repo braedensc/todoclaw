@@ -44,6 +44,12 @@ describe('the sweeps that serve everybody (latest definitions)', () => {
       expect(latestBody(name)).toContain('public.sweep_timezone(us.timezone)')
   })
 
+  it('a finished one-off task is skipped, a repeating chore is not', () => {
+    expect(latestBody('due_task_reminders')).toMatch(
+      /t\.recurring is not null\s+or \(\s*t\.completed_at is null\s+and /,
+    )
+  })
+
   it('a done mark counts only when it says so', () => {
     expect(latestBody('due_task_reminders')).toMatch(
       /\(ds\.done ->> t\.id::text\) is distinct from 'true'/,
