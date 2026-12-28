@@ -5,8 +5,9 @@ import { Snackbar, type ToastTone } from './Snackbar'
 // <ToastProvider> once near the app root; anywhere beneath it, `const toast = useToast()` gives a
 // fire-and-forget `toast(message, tone?)` that shows the single <Snackbar> the provider renders.
 //
-// Two callers today: the mobile "Added to X ✓" confirmation, and — the reason this was hoisted out
-// of AppShell — the shared task mutations' onError (use-tasks.ts). Those mutations had no error
+// Callers: the add flow ("Added to X ✓" on a phone, "Task saved ✓" after a wait for the
+// connection), and — the reason this was hoisted out of AppShell — the shared task mutations'
+// onError (use-tasks.ts). Those mutations had no error
 // path at all, so a failed write (e.g. a 400 on a missing column) was visually indistinguishable
 // from success — the very "toggle does nothing" symptom PR #240 chased. Routing their onError
 // here makes a failed write surface a visible notice instead of a silent no-op.

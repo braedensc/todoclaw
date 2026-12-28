@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent, RefObject } from 'react'
 import { quadrantMeta, type QuadrantKey } from '../../lib/quadrants'
 import { QUADRANT_ORDER, QUADRANT_CENTER, QUADRANT_SUBTITLE } from '../../lib/quadrant-summary'
@@ -8,6 +8,8 @@ import { formatDueTime } from '../../lib/dates'
 import { fmtFrequency } from '../../lib/recurring'
 import { SchedulePanel } from '../schedule/SchedulePanel'
 import { useTimeZone } from '../schedule/use-time-zone'
+import type { SheetDraftStore } from './add-drafts'
+import { registerReloadBlocker } from '../../lib/app-update'
 
 // AddTaskForm — the mobile "add a task" form (rendered inside MobileAddSheet's bottom sheet).
 // Reworked ground-up from the full-screen takeover after the 2026-07-08 feedback round:
@@ -25,7 +27,8 @@ import { useTimeZone } from '../schedule/use-time-zone'
 //    ("add water the plants tomorrow, urgent, daily" — BabyClaw phrases, places, and schedules it).
 //
 // The form remounts on each sheet open (BottomSheet renders nothing while closed), so useState
-// initializers reset the draft/selection with no reset-in-effect.
+// initializers reset the draft/selection with no reset-in-effect. After a failed save they fill it
+// with what was typed instead (`drafts`).
 
 function display(key: QuadrantKey) {
   const c = QUADRANT_CENTER[key]
@@ -55,6 +58,7 @@ export function AddTaskForm({
   onOpenChat,
   inputRef,
   defaultScheduleOpen = false,
+  drafts,
 }: {
   defaultQuadrant: QuadrantKey | null
   /** Create the task: text + quadrant + optional recurring + optional due date/time + any number
@@ -83,18 +87,30 @@ export function AddTaskForm({
    * take. Initial state only; the user still folds it away normally.
    */
   defaultScheduleOpen?: boolean
+  /** Adds that failed: the form opens filled with the oldest one. */
+  drafts?: SheetDraftStore
 }) {
-  const [text, setText] = useState('')
-  const [selected, setSelected] = useState<QuadrantKey | null>(defaultQuadrant)
+  const [restored] = useState(() => drafts?.peek())
+  // Shown is handed back: closing the form drops it, sending it again keeps it if that fails too.
+  useEffect(() => {
+    if (restored) drafts?.remove(restored)
+  }, [drafts, restored])
+  // Given-back words exist nowhere else: no self-update while the form holds them.
+  useEffect(() => (restored ? registerReloadBlocker(() => true) : undefined), [restored])
+  const [text, setText] = useState(restored?.text ?? '')
+  const [selected, setSelected] = useState<QuadrantKey | null>(
+    restored?.quadrant ?? defaultQuadrant,
+  )
   // Schedule DRAFT — the SchedulePanel writes here through the same callback shapes it uses
   // everywhere else; nothing reaches the DB until "Add task" ships the whole draft at once.
-  const [due, setDue] = useState<string | null>(null)
-  const [dueTime, setDueTime] = useState<string | null>(null)
-  const [recurring, setRecurring] = useState<Recurring | null>(null)
-  const [ongoing, setOngoing] = useState(false)
-  const [startDate, setStartDate] = useState<string | null>(null)
+  const [due, setDue] = useState<string | null>(restored?.due ?? null)
+  const [dueTime, setDueTime] = useState<string | null>(restored?.dueTime ?? null)
+  const [recurring, setRecurring] = useState<Recurring | null>(restored?.recurring ?? null)
+  const [ongoing, setOngoing] = useState(restored?.ongoing ?? false)
+  const [startDate, setStartDate] = useState<string | null>(restored?.startDate ?? null)
+  // Without a time the form sends no offsets, so a restored draft without one gets the default.
   const [reminderMinutes, setReminderMinutes] = useState<number[]>(
-    reminderDefault != null ? [reminderDefault] : [],
+    restored?.dueTime ? restored.reminderMinutes : reminderDefault != null ? [reminderDefault] : [],
   )
   const [scheduleOpen, setScheduleOpen] = useState(defaultScheduleOpen)
   const timeZone = useTimeZone()

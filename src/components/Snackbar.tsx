@@ -29,7 +29,7 @@ export function Snackbar({
     <div
       // Errors interrupt (assertive); confirmations wait their turn (polite).
       aria-live={tone === 'error' ? 'assertive' : 'polite'}
-      className="pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4"
+      className="pointer-events-none fixed inset-x-0 z-[60] flex justify-center px-4"
       style={{ bottom: 'calc(88px + env(safe-area-inset-bottom, 0px))' }}
     >
       {message && (

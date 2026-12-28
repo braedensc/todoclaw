@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { useToast } from '../../components/use-toast'
 import { TaskSchema, type Recurring, type Task } from '../../types/task'
+import { ADD_TASK_KEY } from './add-task-key'
 
 const TASKS_KEY = ['tasks'] as const
 
@@ -62,10 +63,13 @@ export type NewTask =
 // column) resolved silently, so the change just "didn't happen" with no signal. No consumer wires
 // its own onError, so the guard lives here at the shared write path: a failed write can never again
 // look like a no-op, wherever it was triggered from (grid drag, list slider, cluster popup, add).
-export function useAddTask() {
+export function useAddTask({ awaitList = true }: { awaitList?: boolean } = {}) {
   const qc = useQueryClient()
   const toast = useToast()
   return useMutation({
+    mutationKey: ADD_TASK_KEY,
+    // Read at the call: offline, TanStack holds the insert back until the connection returns.
+    onMutate: () => ({ waited: !onlineManager.isOnline() }),
     mutationFn: async (input: NewTask) => {
       const parsed: {
         text: string
@@ -110,7 +114,13 @@ export function useAddTask() {
       if (error) throw error
       return TaskSchema.parse(data)
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: TASKS_KEY }),
+    onSuccess: (_created, _input, context) => {
+      // Somebody who was told "not saved yet" is told when that has changed.
+      if (context?.waited) toast('Task saved ✓')
+      // `awaitList: false` settles the add as soon as it is saved, however slowly the list reloads.
+      const reloaded = qc.invalidateQueries({ queryKey: TASKS_KEY })
+      return awaitList ? reloaded : undefined
+    },
     onError: () => toast("Couldn't add that task — try again.", 'error'),
   })
 }
