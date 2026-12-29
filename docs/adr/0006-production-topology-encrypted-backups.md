@@ -1,6 +1,8 @@
 # ADR-0006 — Production topology + encrypted backups
 
-**Date:** 2026-06-23 · **Stage:** 1 (PR #3) · **Status:** Accepted
+**Date:** 2026-06-23 · **Stage:** 1 (PR #3) · **Status:** Superseded in part by
+[ADR 2026-12-28](2026-12-28-a-version-goes-live-by-a-release.md) — there is a second project now, for the
+test version, with made-up data only
 
 - **One cloud Supabase project = prod; local Docker = dev.** No staging project (keeps cost at
   zero); the local stack is the safe place to break things. The Claude Code hook blocks

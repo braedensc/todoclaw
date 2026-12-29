@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-23 · **Post-launch** (merge policy, supply chain) · **Status:** Superseded
 on 2026-12-28 by `.github/workflows/crew-merge.yml`. `.github/crew/merge.py` says at its top what holds an
-update back, and `docs/INVENTORY.md` §4b how to switch it off. The reasons below still hold.
+update back, and `docs/INVENTORY.md` §4b how to switch it off. The reasons below still hold, but a merge
+starts no deploy any more: [ADR 2026-12-28](2026-12-28-a-version-goes-live-by-a-release.md).
 
 Until now every merge into `main` was Braeden's click. Since #453 and #465 Dependabot opens
 grouped npm updates each week: major versions skipped, a 7-day cooldown, the React packages in

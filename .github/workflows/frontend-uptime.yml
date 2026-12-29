@@ -5,8 +5,8 @@ name: App uptime check
 # and when it works again it says so there and closes it. What counts as down, every word of the messages
 # and the tests live in scripts/check-app-up.mjs.
 #
-# Why both parts: Vercel deploys the page entirely OUTSIDE deploy.yml, so no other workflow watches it (the
-# 2026-07-13 incident). And in December 2026 the back end refused everybody for 17 days while the page
+# Why both parts: Vercel builds the page by itself, and a release looks at it only once (the 2026-07-13
+# incident). And in December 2026 the back end refused everybody for 17 days while the page
 # still loaded, and a check of the page alone stayed green.
 #
 # HOW OFTEN: the schedule asks for every 15 minutes, but GitHub starts it when it has room. In December
@@ -19,8 +19,8 @@ name: App uptime check
 #
 # What it does NOT catch: a STALE-but-serving build (a failed Vercel BUILD keeps the last good deploy
 # live, still HTTP 200). For that, enable Vercel's own deploy-failure notifications (Vercel → Project →
-# Settings → Notifications); and schema skew (frontend ahead of a failed migration) is covered by the
-# now-loud migrate failure in deploy.yml + deploy-failure-alert.yml.
+# Settings → Notifications). A page ahead of a failed migration can't happen: release.yml changes the page
+# last, and only when the database and the functions are there (deploy-failure-alert.yml reports a stop).
 
 on:
   schedule:

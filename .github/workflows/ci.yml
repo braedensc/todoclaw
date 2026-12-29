@@ -29,7 +29,7 @@ permissions:
 
 # A new run on a pull request replaces the one before it. Dependabot opens a pull request and labels it
 # in the same second, which used to start CI five times, 15 jobs each. Never on `main`: there each run is
-# its own group, because `Deploy (prod)` waits for a finished one.
+# its own group, because a release asks for the finished checks of its commit.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -188,7 +188,7 @@ jobs:
       - name: Acceptance build runs with no real services
         run: npm run test:acceptance
 
-  # Migration guard — hard, deterministic feedback on the two mistakes that wedged the prod deploy
+  # Migration guard — hard, deterministic feedback on the two mistakes that wedged prod's database
   # on 2026-07-09: a DUPLICATE migration version (schema_migrations PK collision) or an OUT-OF-ORDER
   # one (sorts before main's latest → `supabase db push` hard-stops and applies nothing further).
   # PR-only and compares against the freshly-fetched main tip, so a parallel branch that grabbed the
@@ -326,8 +326,8 @@ jobs:
       # functions in schema public and broke this job on every open PR at once (see migration
       # 20260827020000). Pinned FORWARD, to the version carrying that new default, so the hardened
       # behaviour stays under test; bumping this is a deliberate PR, not an ambient break.
-      # The skew against deploy.yml / migration-drift.yml (2.107.0) is intentional — those talk to
-      # the managed project, whose postgres image the CLI version does not decide. Do NOT "fix" the
+      # The skew against release.yml, test-site.yml and migration-drift.yml (2.107.0) is intentional — those
+      # talk to a managed project, whose postgres image the CLI version does not decide. Do NOT "fix" the
       # skew by downgrading this one: 2.107.0 ships 17.6.1.136, the PRE-change default ACL, and this
       # job would go green by testing the wrong thing.
       - uses: supabase/setup-cli@v3

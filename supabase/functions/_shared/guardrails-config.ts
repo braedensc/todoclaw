@@ -68,8 +68,8 @@ const clampInt = (n: number, max: number) => Math.max(0, Math.min(Math.round(n),
 //
 // The 2026-08-20 keys (chatModel / planModel / aiBudgetBaseMicros) are OPTIONAL — absent ⇒ their
 // defaults; present but invalid (wrong type, or a model outside its allowlist) ⇒ THAT key's
-// default, the rest of the config intact. They must never be required: edge functions auto-deploy
-// on merge, so a new function build can read a PRE-migration app_config row — a required key would
+// default, the rest of the config intact. They must never be required: a function build can read an
+// app_config row from before its migration or from another release — a required key would
 // collapse the whole (otherwise valid) config to FALLBACK_CONFIG and wipe the owner's tuned caps.
 export function parseConfig(raw: unknown): GuardrailConfig | null {
   if (!raw || typeof raw !== 'object') return null

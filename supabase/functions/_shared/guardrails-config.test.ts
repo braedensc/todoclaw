@@ -81,7 +81,7 @@ Deno.test('parseConfig: valid payload → the config unchanged (within range)', 
 Deno.test(
   'parseConfig: the 2026-08-20 keys are OPTIONAL — absent ⇒ defaults, config intact',
   () => {
-    // Functions auto-deploy on merge, so a new build can read a PRE-migration app_config row. The
+    // A new build can read a PRE-migration app_config row, or one from another release. The
     // model/base keys being absent must yield their defaults — NOT collapse the whole config to
     // FALLBACK_CONFIG (which would wipe the owner's tuned caps).
     const tuned = { ...seed, globalBudgetCapMicros: 42_000_000, chatHourLimit: 99 }

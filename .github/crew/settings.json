@@ -30,9 +30,12 @@
     ".secretlintrc.json",
     ".secretlintignore"
   ],
-  "marks": {},
+  "marks": {
+    "reviewer": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEB6PS+gU70bLdPbnFCuQhE4s2wH/jaeJwZbk8LUC4GEg42tkusSG2YxeUuyqFX5YfBREXRFKOCkDo24jGxtEyoQ==",
+    "tester": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEV+RZmg6JAaxZH6GqY/esVnRKx+QI8Lb9qQhXnBQNBFpvpW/fCE4kaO6AznSba2Xf/Q6+GrKiqvCEoWadl01k4g=="
+  },
   "merges": {
-    "updates": false,
+    "updates": true,
     "crew": false
   }
 }

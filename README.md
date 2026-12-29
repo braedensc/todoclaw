@@ -39,6 +39,7 @@ usable on its own; the AI features are additive and opt-in.
 | Backend | Supabase — Postgres, Auth, Row-Level Security, Realtime, Edge Functions |
 | AI | Anthropic API, called server-side from Edge Functions (never the browser) |
 | Hosting | Vercel (frontend) · Supabase (backend) |
+| Releases | `main` is the test version; people get a version when its [release](docs/SERVICES.md#how-a-version-goes-live--releases) is published |
 
 ---
 

@@ -1,8 +1,10 @@
 name: Migration drift check
 
-# Daily read-only drift monitor, in BOTH directions. Neither job ever writes.
+# Daily read-only drift monitor, in BOTH directions, between prod and the RELEASE THAT IS LIVE: on-time.yml starts
+# it there (13:17 UTC). A migration that main has and no release yet is no drift. Neither job ever writes.
+# By hand: Actions → this workflow → Run workflow, at the tag that is live.
 #
-#   1. `drift`     — does PROD have every migration the repo does? (`db push --dry-run`)
+#   1. `drift`     — does PROD have every migration that this version does? (`db push --dry-run`)
 #                    The 2026-07-09 incident sat unnoticed because the deploy failed AFTER merge (PR
 #                    CI was green) and prod silently fell 5 migrations behind.
 #   2. `inventory` — does PROD carry anything the repo does NOT? (scripts/check-schema-drift.mjs)
@@ -13,12 +15,13 @@ name: Migration drift check
 #                    while the repo had no trace of them (found 2026-08-27, checked in by
 #                    20260827030000). A one-directional check is only half a drift monitor.
 #
-# Complements deploy-failure-alert.yml — that catches the deploy erroring; these catch drift however
-# it arises (a skipped migrate step, a manual DB change, a deploy that never ran).
+# Complements deploy-failure-alert.yml — that catches a release that stops; these catch drift however
+# it arises (a step that did not run, a manual DB change).
+#
+# After going back to an older release the database is AHEAD of it, because release.yml takes no migration back.
+# Then job 1 finds nothing to push, and job 2 says so instead of blaming somebody for the newer objects.
 
 on:
-  schedule:
-    - cron: '17 13 * * *' # daily 13:17 UTC — off the top of the hour to dodge Actions load
   workflow_dispatch:
 
 permissions:
@@ -30,9 +33,25 @@ jobs:
     name: Check prod is up to date
     runs-on: ubuntu-latest
     environment:
-      name: live # its keys reach jobs on `main` only (KIT-985)
+      name: live # its keys reach only what a release brought (docs/SERVICES.md)
       deployment: false # it holds keys; naming it is not a deploy
     steps:
+      # These three come first in every job with a key: the files of the version that is live, the program from main
+      # beside them (the first one empties the folder), and its question.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+
       - name: Preflight — is the DB URL configured?
         id: pre
         env:
@@ -44,9 +63,6 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - uses: actions/checkout@v7
-        if: steps.pre.outputs.configured == 'true'
 
       - uses: supabase/setup-cli@v3
         if: steps.pre.outputs.configured == 'true'
@@ -87,11 +103,11 @@ jobs:
             const title = '⚠️ Prod database is behind (unapplied migrations)'
             const pending = (process.env.PENDING || '').trim().split('\n').filter(Boolean)
             const body = [
-              `The daily drift check found ${pending.length} migration(s) in the repo that are **not applied to prod**:`,
+              `The daily drift check found ${pending.length} migration(s) of the version that is live (${context.ref.replace('refs/tags/', '')}) that are **not applied to prod**:`,
               '',
               ...pending.map((p) => `- \`${p}\``),
               '',
-              'Prod is behind — usually a deploy that failed or was skipped. Check the latest **Deploy (prod)** run and its `migrate` job, then re-run it from `main` (Actions → Deploy (prod) → Run workflow) once the cause is fixed.',
+              'Prod is behind — usually a release that stopped in the middle. Look at the newest **Release** run (Actions → Release), at its step "The database takes its new steps". Once the cause is fixed, use "Re-run failed jobs" there, or publish the next release.',
               '',
               // @mention + assign the owner so this reaches him even under a "Participating and
               // @mentions" watch (see deploy-failure-alert.yml for the rationale).
@@ -116,9 +132,26 @@ jobs:
     name: Check prod has nothing the repo lacks
     runs-on: ubuntu-latest
     environment:
-      name: live # its keys reach jobs on `main` only (KIT-985)
+      name: live # its keys reach only what a release brought (docs/SERVICES.md)
       deployment: false # it holds keys; naming it is not a deploy
     steps:
+      # First the same three steps as above. Main's migrations come along: the comparison below asks for them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: |
+            .github/crew
+            supabase/migrations
+          persist-credentials: false
+      - name: May this job begin?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+
       - name: Preflight — is the DB URL configured?
         id: pre
         env:
@@ -130,9 +163,6 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - uses: actions/checkout@v7
-        if: steps.pre.outputs.configured == 'true'
 
       - uses: actions/setup-node@v7
         if: steps.pre.outputs.configured == 'true'
@@ -161,6 +191,7 @@ jobs:
         if: steps.pre.outputs.configured == 'true'
         env:
           SUPABASE_DB_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          MAIN_MIGRATIONS: .now/supabase/migrations
         run: |
           set -uo pipefail
           source <(supabase status -o env)
@@ -227,3 +258,14 @@ jobs:
               const created = await github.rest.issues.create({ owner, repo, title, body, assignees: [owner] })
               core.info(`Opened #${created.data.number}`)
             }
+
+  # on-time.yml starts this workflow with GitHub's own key, and no `workflow_run` alarm hears of such a run. So it says
+  # it by itself when it is red. A try by hand on a branch is no news.
+  alert:
+    name: Say it when this is red
+    needs: [drift, inventory]
+    if: failure() && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/pipeline-failure-alert.yml

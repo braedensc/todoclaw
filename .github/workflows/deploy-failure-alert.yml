@@ -1,14 +1,14 @@
 name: Deploy failure alert
 
 # The 2026-07-09 incident stayed invisible for hours because a PR's CI going green is SEPARATE from
-# the post-merge prod deploy — the deploy failed in the Actions tab with nothing surfacing it. This
-# reacts to the "Deploy (prod)" workflow finishing with `failure` and opens (or comments on) a GitHub
-# issue so a broken deploy is loud instead of silent. Decoupled via workflow_run, so it needs no edit
-# to deploy.yml. NOTE: workflow_run uses the file on the DEFAULT branch — this only fires once merged.
+# what happens to prod after it — the deploy failed in the Actions tab with nothing surfacing it. This
+# reacts to the "Release" workflow finishing with `failure` and opens (or comments on) a GitHub issue,
+# so a release that stopped is loud instead of silent. Decoupled via workflow_run, so it needs no edit
+# to release.yml. NOTE: workflow_run uses the file on the DEFAULT branch — this only fires once merged.
 
 on:
   workflow_run:
-    workflows: ['Deploy (prod)']
+    workflows: ['Release']
     types: [completed]
 
 permissions:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   alert:
-    name: Open an issue on deploy failure
+    name: Open an issue about it
     if: ${{ github.event.workflow_run.conclusion == 'failure' }}
     runs-on: ubuntu-latest
     steps:
@@ -27,19 +27,19 @@ jobs:
             const run = context.payload.workflow_run
             const owner = context.repo.owner
             const repo = context.repo.repo
-            const title = '🚨 Production deploy is failing'
+            const title = '🚨 A release did not go through'
             const body = [
-              `**Deploy (prod)** run [#${run.run_number}](${run.html_url}) finished with \`failure\` on \`${run.head_branch}\` (commit \`${run.head_sha.slice(0, 7)}\`).`,
+              `**Release** run [#${run.run_number}](${run.html_url}) finished with \`failure\` at \`${run.head_branch}\` (commit \`${run.head_sha.slice(0, 7)}\`).`,
               '',
-              'Migrations and/or Edge Functions did **not** reach prod. A common cause is a migration problem the `Migration guard` CI check now catches on PRs; another is a failing `db push`.',
+              `[The release's own text](${context.payload.repository.html_url}/releases/tag/${run.head_branch}) says where it stopped, and what people see now. What was done before that stays done: the database can be ahead of the site.`,
               '',
-              `Investigate the failing job: \`gh run view ${run.id} --log\` (start with the **Apply migrations to prod** step).`,
+              `The failing job: \`gh run view ${run.id} --log-failed\`. Mend it and publish the next release. Was it only a service that did not answer? Then "Re-run failed jobs" on the run's page.`,
               '',
               // @mention the repo owner so the notification reason is "mention" (delivered + emailed
               // even under a "Participating and @mentions" watch, and pushed by GitHub Mobile) rather
               // than "subscribed" — which a solo owner can silently miss. Repeated on every comment so
-              // a still-failing deploy keeps nudging instead of going quiet after the first (missed) issue.
-              `cc @${owner} — prod deploy is broken until this is resolved.`,
+              // the next release that stops keeps nudging instead of going quiet after the first (missed) issue.
+              `cc @${owner} — this version is not live as a whole until this is resolved.`,
             ].join('\n')
             const open = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 })
             const existing = open.data.find((i) => i.title === title && !i.pull_request)

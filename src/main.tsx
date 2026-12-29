@@ -22,8 +22,8 @@ import './index.css'
 if (import.meta.env.VITE_SENTRY_DSN) {
   Sentry.init({
     dsn: import.meta.env.VITE_SENTRY_DSN,
-    // Prefer Vercel's VERCEL_ENV ('production' | 'preview' | 'development') so preview deploys are
-    // tagged environment=preview, not lumped into production (import.meta.env.MODE is 'production'
+    // Prefer Vercel's VERCEL_ENV ('production' | 'preview' | 'development') so the test version (main) and
+    // each preview are tagged environment=preview, not production (import.meta.env.MODE is 'production'
     // for every `vite build`). Falls back to MODE off Vercel (local build / dev).
     environment: __VERCEL_ENV__ || import.meta.env.MODE,
     // Release tracking (Stage 6): tag every event with the commit that shipped it, so a new

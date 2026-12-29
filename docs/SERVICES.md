@@ -58,8 +58,8 @@ hooks + git pre-commit hooks) live in the repo and run locally — see [CLAUDE.m
   re-applies migrations to the **local** DB only.
 
 **Cloud — LIVE (provisioned 2026-07-02).** One production project (`hknmhkzumkjhylxclrcy`): schema
-applied, Vercel + backups active, and the CI-driven deploy pipeline (ADR-0022) deploying Edge
-Functions on merge — smoke-verified in prod (see **Production deploy pipeline** below). The
+applied, Vercel + backups active, and every release brings its migrations and Edge Functions
+(see **How a version goes live** below). The
 checklist that follows is the original Stage 1 PR #3 provisioning record; the remaining open items
 are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-0023).
 
@@ -114,8 +114,10 @@ are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-002
    - Import the GitHub repo (OAuth). Framework preset: Vite; build `npm run build`; output
      `dist`. `vercel.json` already sets the security headers/CSP.
    - Add **production env vars**: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (cloud values).
-3. **GitHub Actions secrets** (repo → Settings → Environments → **`live`**, which only `main` may
-   use, so a branch's workflow never sees them) — enables weekly backups:
+   - Since 2026-12-28 it follows the branch `production`, and Preview has values of its own: see
+     **How a version goes live** below.
+3. **GitHub Actions secrets** (repo → Settings → Environments → **`live`**, whose keys only a run at a
+   release's tag gets, so a branch's workflow never sees them) — enables weekly backups:
 
    | Secret | Value |
    |---|---|
@@ -127,7 +129,8 @@ are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-002
 `.github/workflows/backup.yml` runs **weekly (Sundays 09:23 UTC)** + on-demand. It `pg_dump`s the
 `public` schema (via the **session pooler**, IPv4, as the `postgres` user), encrypts with
 AES-256, and uploads an **encrypted artifact (90-day retention)**. Until both secrets are set it
-runs green but skips. Trigger manually from the **Actions** tab to test. **Verified working
+runs green but skips. `on-time.yml` starts it at the version that is live. To start it by hand: **Actions**
+→ DB Backup → Run workflow, with the tag that is live (`release-N`) in place of `main`. **Verified working
 2026-06-23** — produced an encrypted artifact from the cloud DB.
 
 ### Restore runbook
@@ -251,7 +254,8 @@ morning/evening hour, quiet-hours aware) and sends. Like keep-alive/backup the w
 and secret from Vault **by name** (`dispatch_messages_url`, `dispatch_secret`) and no-ops until the
 owner creates both. See [`INVENTORY.md`](INVENTORY.md) §4a for the full job/migration roster.
 
-**GitHub Actions** (repo → Settings → Environments → **`live`**). The address it posts to is written
+**GitHub Actions** (repo → Settings → Environments → **`live`**). `on-time.yml` starts `notify.yml` at the
+version that is live. The address it posts to is written
 in `notify.yml` itself: the job sends the secret there, and a variable could be edited without a merge:
 
 | Name              | Kind     | Value                                                                                                         |
@@ -268,30 +272,58 @@ supabase secrets set DISPATCH_SECRET=…   # the SAME value as the GitHub Action
 
 **Vercel** (frontend env): `VITE_VAPID_PUBLIC_KEY` = the VAPID **public** key (public by design; the
 private key stays a server-only Edge secret). Unset ⇒ the Settings notifications toggle says "not
-configured". `deploy.yml` auto-discovers every `supabase/functions/*/index.ts`, so `dispatch-messages`
-deploys on merge like any other function. Unset VAPID ⇒ messages
+configured". A release brings every `supabase/functions/*/index.ts`, so `dispatch-messages`
+goes out with it like any other function. Unset VAPID ⇒ messages
 still persist to the in-app inbox; only the push is skipped.
 
 ---
 
-## Production deploy pipeline — Stage 6 (ADR-0022)
+## How a version goes live — releases
 
-`.github/workflows/deploy.yml` applies pending **migrations** and (re)deploys the three **Edge
-Functions** to the prod project after every **green CI run on `main`** (`workflow_run` on `CI` + a
-success gate; `migrate` → `deploy-functions` sequential, so a failed migration blocks the function
-deploy). Replaces the by-hand `supabase db push` / `supabase functions deploy`.
+`main` is the test version. People get a version when Braeden publishes its release
+([ADR 2026-12-28](adr/2026-12-28-a-version-goes-live-by-a-release.md)).
+
+1. GitHub → Releases → **Draft a new release**. New tag: `release-N`, with the next number. Target: `main`.
+   Then **Publish release**. GitHub writes the list of changes with "Generate release notes".
+2. `.github/workflows/release.yml` asks who pressed, and whether that commit is on `main` with green checks.
+   Then it applies pending **migrations**, deploys the **Edge Functions**, puts the files on the branch
+   `production`, and looks whether the app answers. Vercel builds that branch for everybody. If one step
+   fails, those after it don't start: a failed migration stops the functions and the page.
+3. The release's own text then says how it went. It takes about five minutes. `deploy-failure-alert.yml`
+   opens an issue when it stopped.
+
+**To go back**, use the link "Go back to Release N" in the text of the newest release. It opens the form for
+the next release, made out of the older files. The database stays as it is, so each migration has to work
+with the version before it.
+
+**The branch `production`** gets one commit for each release, made by Braeden's GitHub App (the helper).
+Nobody pushes to it by hand, and no pull request goes there.
+
+**Vercel** (Project → Settings):
+
+| Setting | Where | Value |
+|---|---|---|
+| Live branch | Environments → Production → Branch Tracking | `production` |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Environment Variables | two values each: prod's for **Production**, the test project's for **Preview** |
+| `VITE_SENTRY_DSN`, `VITE_VAPID_PUBLIC_KEY` | Environment Variables | for **Production** only |
+
+So the test version (`https://todoclaw-git-main-braedenscs-projects.vercel.app`) and the preview of every
+pull request open the test project, never prod.
+
+**The jobs by the clock that need a live key** (backup, health check, daily database check, messages) are
+started by `on-time.yml` at the version that is live. To start one by hand: Actions → its name → Run
+workflow, with the live tag in place of `main`. On `main` it says no.
 
 ### Config (secrets: repo → Settings → Environments → `live`; the variable: Settings → Secrets and variables → Actions)
 
 | Name | Kind | Status | Value |
 |---|---|---|---|
 | `BACKUP_DATABASE_URL` | Secret | ✅ already set | **Reused** for migrations (`db push`) — same session-pooler URL the backup job uses (`postgres` user, port 5432, `?sslmode=require`; the free pooler forces one user for read+write). No new secret needed. |
-| `SUPABASE_ACCESS_TOKEN` | Secret | ✅ already set | a Supabase **personal access token** — dashboard → **Account → Access Tokens → Generate new token**. Authenticates the function deploy (Management API); not a DB credential. Scope it to this one project, with **Edge Functions: Read and write** and nothing else, for one year. After its last day every deploy stops at the functions, so make the next one in time. |
-| `SUPABASE_PROJECT_REF` | Variable | ✅ already set | the prod project ref (`hknmhkzumkjhylxclrcy`). |
+| `SUPABASE_ACCESS_TOKEN` | Secret | ✅ already set | a Supabase **personal access token** — dashboard → **Account → Access Tokens → Generate new token**. Authenticates the function deploy (Management API); not a DB credential. Scope it to this one project, with **Edge Functions: Read and write** and nothing else, for one year. After its last day every release stops at the functions, so make the next one in time. |
+| `SUPABASE_PROJECT_REF` | Variable | not needed any more | the prod project ref (`hknmhkzumkjhylxclrcy`). `release.yml` carries it itself: anyone who can push to the repository can edit a variable, and only a merge edits that file. |
 
-All three are now set, and the pipeline has deployed successfully (functions live 2026-07-02). Before
-that, each job **preflight-skips green** when its secret is missing (mirrors backup.yml / keepalive.yml),
-so the workflow always merges without wedging anything.
+`live` also holds `CREW_HELPER_ID` and `CREW_HELPER_KEY`, with which the helper adds a release to the branch
+`production`. A release that misses one of them stops there, and says which one.
 
 ### One-time prerequisites before the first function deploy works
 
@@ -302,10 +334,10 @@ so the workflow always merges without wedging anything.
   ```
   Without `ALLOWED_ORIGIN`, `cors.ts` falls back to `http://localhost:5173` and the prod origin is
   refused (in-app AI calls CORS-blocked). `SUPABASE_URL` / `SUPABASE_ANON_KEY` are auto-injected.
-  **Caveat — Vercel preview deploys can't use AI:** the lock is the single prod origin, and preview
-  URLs are per-deploy hashes (`todoclaw-<hash>-…vercel.app`) that won't match. This is deliberate —
-  previews are for visual/UX review and must not spend the owner's Anthropic budget. The rest of the
-  planner works on previews; only the AI panels CORS-block there.
+  **Caveat — no AI outside prod:** the test version and the previews talk to the test project, which has no
+  Anthropic key. That is deliberate: they must not spend the owner's budget. On a preview (another address
+  for each deploy) the browser blocks the functions altogether, because the test project's `ALLOWED_ORIGIN`
+  is the test version. The rest of the planner works there.
 - **`verify_jwt = false`** is set per-function in `supabase/config.toml` (+ `--no-verify-jwt` on
   deploy) so the CORS OPTIONS preflight reaches the function; the functions verify the JWT
   themselves (`_shared/auth.ts`). Leaving the gateway check on would 401 the preflight and break
@@ -334,7 +366,11 @@ curl -i -X OPTIONS -H "Origin: https://evil.example" \
 Supabase does **not** auto-run `down` migrations and `git revert` does not undo applied DDL. Roll a
 schema change back by running that migration's `-- down:` block via `psql "<session-pooler-url>"`,
 then deleting its row from `schema_migrations`; for a data-lossy change, restore the daily encrypted
-backup (take an on-demand backup first). `vercel rollback` reverts the frontend.
+backup (take an on-demand backup first). A page or function alone goes back with a release (see above).
+`vercel rollback` (in the dashboard: **Instant Rollback**) brings the page before back in seconds, for the day
+when five minutes are too long or GitHub is down. After it Vercel holds back every new version, the next
+release too, until somebody presses **Manage** on the project's first page, chooses the newest one and
+confirms. Until then a release says that it is live, and people see the old page.
 
 ---
 
@@ -358,13 +394,13 @@ it on in prod + adds release tracking (code done; DSN + dashboard steps are your
 **Production (Stage 6) — you, in dashboards:**
 1. **Vercel → Project → Settings → Environment Variables:** add `VITE_SENTRY_DSN = <your-dsn>`
    scoped to **Production**. This is the switch that makes prod Sentry live — nothing else is
-   required. Redeploy to pick it up. (Optionally also scope it to **Preview** — safe now, because
-   events are tagged `environment=preview` vs `production`, so you can filter preview noise out of
-   prod alerts.)
+   required. Redeploy to pick it up. **Not** for Preview: the test version and the previews stay
+   silent. (Should they report one day: their events are tagged `environment=preview`.)
 2. **Release + environment tagging is automatic** — no config. The build bakes in Vercel's commit
    SHA (`VERCEL_GIT_COMMIT_SHA` → `release: todoclaw@<sha>`) and `VERCEL_ENV`
    (→ `environment: production | preview`), so each issue shows the exact deploy and which
-   environment it came from. (If `VERCEL_GIT_COMMIT_SHA` is ever empty, e.g. a non-git deploy, the
+   environment it came from. On the live site that commit is one of the branch `production`, and its
+   message names the release. (If `VERCEL_GIT_COMMIT_SHA` is ever empty, e.g. a non-git deploy, the
    release is simply omitted.)
 3. **Alerts → Alert Rules:** confirm the auto-created **"new issue"** rule is enabled and that a
    **delivery channel** is set (your email, or a Slack integration) so notifications actually reach
@@ -400,10 +436,10 @@ Edge Functions. The key is never in the frontend bundle or any `VITE_*` var (ADR
    `SUPABASE_URL` / `SUPABASE_ANON_KEY` are auto-injected into functions — no secret needed.
    For **local** serve, pass these via `--env-file` instead (the `ai-status` proof endpoint needs
    no key — it makes no model call).
-3. **Deploy the functions** — **automated by CI** (`.github/workflows/deploy.yml`, ADR-0022) and
-   **live in prod since 2026-07-02**: merging #43 auto-triggered the pipeline and deployed
+3. **Deploy the functions** — a release does it (`.github/workflows/release.yml`). They are
+   **live in prod since 2026-07-02**: merging #43 triggered the pipeline of that time and deployed
    `ai-status` / `plan-my-day` / `ai-chat`; the CORS origin-lock re-verify passed against the
-   deployed function. See **Production deploy pipeline** above.
+   deployed function. See **How a version goes live** above.
 
 **Cost guardrails** (in-app, ADR-0015): per-user rate limits (chat 30/hr·100/day, Plan My Day
 10/day) + a **global $20/month budget kill-switch**. If the kill-switch trips, every AI endpoint
@@ -469,6 +505,7 @@ compute overage.)
 When a Dependabot / secret-scanning / Sentry alert fires:
 1. Assess severity.
 2. Let Dependabot open the fix PR (or Claude bumps it); CI runs the full gate.
-3. Review → merge → deploy. (A green minor or patch update for npm merges by itself: ADR 2026-12-23.)
+3. Review → merge → **publish a release**: before that nothing is mended for the people who use the app.
+   (A green minor or patch update for npm merges by itself: `crew-merge.yml`.)
 4. **If a key leak is suspected, rotate the affected key immediately** at its provider dashboard,
    then update the corresponding env var / Actions secret.

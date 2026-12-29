@@ -14,8 +14,8 @@
 // unwrapped from `context` (see RedeemInviteForm), which would buy nothing but client complexity.
 // Real errors (unauthenticated, unparseable body) stay 4xx.
 //
-// Auth is checked BEFORE the body is read: the post-deploy smoke in deploy.yml POSTs `{}` with no
-// token and fails the deploy on a 5xx, so the unauthenticated path must land on a clean 401.
+// Auth is checked BEFORE the body is read: the smoke in .github/scripts/functions.sh POSTs `{}` with no
+// token and fails the release on a 5xx, so the unauthenticated path must land on a clean 401.
 
 import { z } from 'npm:zod@4.6.7'
 import { corsHeaders, preflight } from '../_shared/cors.ts'

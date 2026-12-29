@@ -20,7 +20,8 @@ SERVICES.md as the detail — and fix whichever is stale in the same PR.
 
 | Thing | Value | Notes |
 |---|---|---|
-| Frontend (prod) | `https://todoclaw-psi.vercel.app` | Vercel Hobby, default `*.vercel.app` subdomain |
+| Frontend (prod) | `https://todoclaw-psi.vercel.app` | Vercel Hobby, default `*.vercel.app` subdomain. Built from the branch `production` |
+| Frontend (test version) | `https://todoclaw-git-main-braedenscs-projects.vercel.app` | Built from `main`. Made-up data only, in a second Supabase project (SERVICES.md, "Test version") |
 | Backend (prod) | `https://hknmhkzumkjhylxclrcy.supabase.co` | Supabase project ref `hknmhkzumkjhylxclrcy` |
 | Repo | `github.com/braedensc/todoclaw` | public |
 | Custom domain | _none yet_ | served on provider subdomains; a custom domain would touch a registrar + `ALLOWED_ORIGIN` |
@@ -62,7 +63,7 @@ guards). Values live only in the store named; this table is names + purpose.
 ### Store legend
 | Store | Where you set it |
 |---|---|
-| `Vercel env` | Vercel → Project → Settings → Environment Variables (baked into the frontend build) |
+| `Vercel env` | Vercel → Project → Settings → Environment Variables (baked into the frontend build). Prod's values for Production, the test project's for Preview |
 | `.env.local` | local dev only, gitignored (mirror of the `Vercel env` values, local Supabase) |
 | `Supabase secret` | `supabase secrets set …` on the prod project (Edge Functions) — **never in CI/repo** |
 | `GH secret` / `GH var` | The live keys, the test version's and the helper's (§3e): GitHub → Settings → Environments → `live`, `test`, `merge`. All others: GitHub → Settings → Secrets and variables → Actions |
@@ -105,16 +106,16 @@ _No `VITE_OWNER_USER_ID`: the owner's identity is server-only. The frontend reve
 | `SUPABASE_SERVICE_ROLE_KEY` | **secret** | RLS-bypass admin key. Fenced to `_shared/admin.ts`; never in frontend/CI. Has **no table DML** — all system access goes through `SECURITY DEFINER` RPCs |
 
 ### 3e. GitHub Actions — Secrets
-Those marked **secret** are kept in an environment, which only certain runs may use: `live` (runs on `main`
-and at a release's tag), `test` and `merge` (runs on `main`). A key kept on the repository itself can be
+Those marked **secret** are kept in an environment, which only certain runs may use: `live` (runs at a
+release's tag), `test` and `merge` (runs on `main`). A key kept on the repository itself can be
 read by a workflow on any branch. Every name in `test` begins with `TEST_`: if a key is missing there,
 GitHub takes one of the same name from outside, and that one may open prod.
 
 | Variable | Kind | Used by | Purpose / notes |
 |---|---|---|---|
-| `BACKUP_DATABASE_URL` | **secret**, in `live` | backup + deploy + release + cron-health + migration-drift | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations, the cron health check and the drift check reuse it |
+| `BACKUP_DATABASE_URL` | **secret**, in `live` | backup + release + cron-health + migration-drift | Session-pooler Postgres DSN (contains DB password). Backup reads it; migrations, the cron health check and the drift check reuse it |
 | `BACKUP_GPG_PASSPHRASE` | **secret**, in `live` | backup | AES-256 passphrase to encrypt the weekly dump. **Lose it ⇒ backups undecryptable** |
-| `SUPABASE_ACCESS_TOKEN` | **secret**, in `live` | deploy + release | Supabase personal access token for the function-deploy Management API |
+| `SUPABASE_ACCESS_TOKEN` | **secret**, in `live` | release | Supabase personal access token for the function-deploy Management API |
 | `SUPABASE_ANON_KEY` | public value, stored as secret | keepalive + frontend-uptime | Prod anon key (secret only for log-masking hygiene) |
 | `DISPATCH_SECRET` | **secret**, in `live` | notify | Same value as the Supabase secret — the dispatcher's caller gate. The pg_cron tick (§4a) reads the same value from Vault under the name `dispatch_secret` |
 | `CREW_HELPER_ID` / `CREW_HELPER_KEY` | **secret**, in `live` and `merge` | release (the live branch), crew-merge | The id and the key of the helper, Braeden's own GitHub App. It adds each release to the branch `production` and merges what may be merged without a person |
@@ -124,7 +125,7 @@ GitHub takes one of the same name from outside, and that one may open prod.
 ### 3f. GitHub Actions — Variables
 | Variable | Kind | Used by | Purpose / notes |
 |---|---|---|---|
-| `SUPABASE_PROJECT_REF` | public | deploy + release | Prod ref `hknmhkzumkjhylxclrcy` — selects the project to deploy |
+| `SUPABASE_PROJECT_REF` | public | nothing any more | Prod ref `hknmhkzumkjhylxclrcy`. The jobs carry it in their own files, because anyone who can push can edit a variable. Only the old `deploy.yml` read it |
 | `CREW_MERGES` | public, optional | crew-merge | `off` stops every merge without a person at once. Unset ⇒ `.github/crew/settings.json` decides |
 | `SUPABASE_URL` | public | keepalive + frontend-uptime | Prod project URL for the anti-pause ping and the uptime check |
 | `PR_CONFLICT_PAGE_TO` | public, optional — **not set on this repo** | pr-conflict-monitor | Logins or `org/team`, comma-separated, paged on a conflict. Listed here because the monitor reads it, not because it exists: unset ⇒ the PR's author when that is a person, else a person who owns the repo, which on this user-owned repo reaches the owner. Set it only to page someone else |
@@ -143,7 +144,7 @@ GitHub takes one of the same name from outside, and that one may open prod.
 - `VITE_SUPABASE_ANON_KEY` = `SUPABASE_ANON_KEY` (platform + `GH secret`)
 - `VITE_VAPID_PUBLIC_KEY` = `VAPID_PUBLIC_KEY` (public half of the VAPID trio)
 - `DISPATCH_SECRET` is the **one** value that must be set **identically** in two stores (`Supabase secret` + `GH secret`, there in the `live` environment)
-- `BACKUP_DATABASE_URL` is one secret used by six jobs (backup, cron-health and both jobs of migration-drift read, deploy's migrate and release's `own` write)
+- `BACKUP_DATABASE_URL` is one secret used by six jobs (backup and both jobs of cron-health and of migration-drift read, release's `own` writes)
 
 ### The true secrets (rotate immediately if exposed)
 `ANTHROPIC_API_KEY` · `SUPABASE_SERVICE_ROLE_KEY` · `VAPID_PRIVATE_KEY` · `DISPATCH_SECRET` ·
@@ -190,30 +191,32 @@ Down path for any job: `select cron.unschedule('<job name>');`.
 | When (UTC) | Workflow | Does | Config it needs |
 |---|---|---|---|
 | `17 8 * * *` daily | `keepalive.yml` | One ping each, so that neither of the two free Supabase projects pauses (401/403 = healthy) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret); `TEST_DATABASE_URL` (secret) for the test version |
-| `23 9 * * 0` weekly (Sunday) | `backup.yml` | Encrypted `pg_dump` of `public` → AES-256 GPG artifact (90-day retention) | `BACKUP_DATABASE_URL` + `BACKUP_GPG_PASSPHRASE` (secrets) |
-| `0 * * * *` hourly | `notify.yml` | **Redundant backup only** (per its own header): POSTs the same `dispatch-messages` function the pg_cron tick drives. `claim_message` dedupes per (user, day, kind), so the pair can never double-send | `DISPATCH_SECRET` (secret) |
+| all times below marked ⏱ | `on-time.yml` ("On time") | Has no key. Starts the job at the version that is live (`release-N`), because only a run at a release's tag gets the live keys | — |
+| ⏱ `23 9 * * 0` weekly (Sunday) | `backup.yml` | Encrypted `pg_dump` of `public` → AES-256 GPG artifact (90-day retention) | `BACKUP_DATABASE_URL` + `BACKUP_GPG_PASSPHRASE` (secrets) |
+| ⏱ `0 * * * *` hourly | `notify.yml` | **Redundant backup only** (per its own header): POSTs the same `dispatch-messages` function the pg_cron tick drives. `claim_message` dedupes per (user, day, kind), so the pair can never double-send | `DISPATCH_SECRET` (secret) |
 | `7,27,47 * * * *` every 20 min | `pr-conflict-monitor.yml` | Labels a newly conflicted PR and pages a person at once (`--max-fix-requests 0` — nothing here answers a fix request), escalates one that stays conflicted, and clears stale labels | `PR_CONFLICT_PAGE_TO` (var, optional) |
 | `7,22,37,52 * * * *` | `frontend-uptime.yml` ("App uptime check") | Asks the page **and** the back end whether people can use the app. One issue when it is down, one comment when it is back (`scripts/check-app-up.mjs`) | `SUPABASE_URL` (var) + `SUPABASE_ANON_KEY` (secret) |
-| `*/15 * * * *` | `cron-health.yml` ("Cron health check") | Opens an issue when the pg_cron jobs or their calls fail (not while the back end is down), and warns when the database reaches 70, 90 and 100 percent of the free plan's 500 MB | `BACKUP_DATABASE_URL` (secret) |
+| ⏱ `17 13 * * *` daily | `migration-drift.yml` ("Migration drift check") | Compares prod's database with the version that is live, in both directions. One issue for each. Quiet while an older release is live again and the database stayed at the newer one | `BACKUP_DATABASE_URL` (secret) |
+| ⏱ `*/15 * * * *` | `cron-health.yml` ("Cron health check") | Opens an issue when the pg_cron jobs or their calls fail (not while the back end is down), and warns when the database reaches 70, 90 and 100 percent of the free plan's 500 MB | `BACKUP_DATABASE_URL` (secret) |
 
-GitHub starts the last two only when it has room: in December 2026 that was 1 to 6 times a day, not every
+GitHub starts the uptime check and the health check only when it has room: in December 2026 that was 1 to 6 times a day, not every
 15 minutes. So they find trouble after some hours, now and then only the next day. Only a service outside
 GitHub can promise more.
 
 A scheduled job **preflight-skips green** until its config is set, except these two: a check that can't
 look goes red, because green would read as "all is well" (`pipeline-failure-alert.yml` reports it).
-Scheduled workflows run only from `main`.
+Scheduled workflows run only from `main`. A ⏱ job runs the copy of the version that is live, so a change to
+it counts from the next release on. When it is red, it calls `pipeline-failure-alert.yml` itself.
 
 ### 4b. Event-driven pipelines
 | Workflow | Trigger | Does |
 |---|---|---|
 | `ci.yml` ("CI") | push to `main`, every PR, manual | Secret-scan + forbidden-paths, Lint, Typecheck, Test (each is a required check); E2E smoke + Hooks-change guard (not required yet; the owner's branch-rule step adds them). Runs on `ubuntu-24.04`, never a moving `-latest` image (a moving image turned PRs red at an unchanged head in the kit) |
 | `pr-union-check.yml` ("PR union check") | push to `main`, hourly, manual | Merges every open non-draft same-repo PR into a throwaway tree off `main`, runs the Python selftests plus lint, typecheck and unit tests, and on red names the PR whose addition broke the union. **Report-only**: it comments on that PR, never merges, pushes or labels, and is not a required check. **Manual (`workflow_dispatch`) only until the owner enables the push and hourly triggers** (the job runs every open branch's code, then saves a cache) |
-| `deploy.yml` ("Deploy (prod)") | after green CI on `main` | `migrate` (applies pending migrations via `db push`) → `deploy-functions` (deploys Edge Functions) |
-| Vercel (native Git integration) | push to `main` / any branch | Prod deploy on merge; preview deploy per branch. **Not** a GitHub Action |
+| Vercel (native Git integration) | push to `production` / any other branch | `production` = prod. `main` = the test version. Any other branch = a preview. **Not** a GitHub Action |
 | `test-site.yml` ("Test site") | push to `main` | The test version's Supabase project gets the new migrations and Edge Functions, with the keys of the environment `test`. It refuses to run if that key opens the live database. A failure is watched by `pipeline-failure-alert.yml` |
 | `release.yml` ("Release") | Braeden publishes a release `release-N` | Asks whether he pressed, whether the version is on `main` and whether its checks are green. Then migrations, Edge Functions and the smoke, then the helper puts the version's files on the branch `production`, then it looks whether the app answers. The release's text says how it went, and has a link for the way back |
-| `crew-merge.yml` ("Crew merge") | a check ends, a comment of the crew, twice a day | Merges what `.github/crew/settings.json` lets go without a person: nothing yet, because a merge still goes live at once. `.github/crew/merge.py` says at its top what holds a change back. Off switch: repository variable `CREW_MERGES=off` |
+| `crew-merge.yml` ("Crew merge") | a check ends, a comment of the crew, twice a day | Merges what `.github/crew/settings.json` lets go without a person, to the test version: small npm updates from Dependabot. `.github/crew/merge.py` says at its top what holds a change back. Off switch: repository variable `CREW_MERGES=off` |
 | `pr-conflict-monitor.yml` ("PR conflict monitor") | push to `main`, every 20 min, manual | On a newly conflicted PR: labels it `conflict` and **pages a person at once** — this repo runs with `--max-fix-requests 0` because nothing here answers a fix request (no waker serves this checkout, no dispatcher runs against it, and dependabot's branches have no worktree). Escalates one that stays conflicted, and clears stale labels. Never merges, pushes or rebases. A pass that could not tell is a failure, watched by `pipeline-failure-alert.yml` |
 
 **Forbidden paths (the `ci.yml` step "Block forbidden paths").** It ignores case (the dispatcher's macOS filesystem does) and fails a branch that tracks
@@ -228,17 +231,16 @@ same `planning/` and `.env` rule to a commit, and scans every staged path but a 
 renamed file is scanned too.
 
 **Deploy notes**
-- Edge Functions auto-deploy on merge. `deploy-functions` **derives the list from the tree** — it
-  globs `supabase/functions/*/index.ts` (which naturally excludes `_shared`, a helper dir with no
-  `index.ts`) and deploys each match, so **every** function ships automatically and none needs a
-  manual `supabase functions deploy`. A post-deploy smoke then probes each discovered function and
+- Edge Functions go out with each merge (test version) and each release (prod). `.github/scripts/functions.sh`
+  **derives the list from the tree** — it globs `supabase/functions/*/index.ts` (which naturally excludes
+  `_shared`, a helper dir with no `index.ts`) and deploys each match, so **every** function ships
+  automatically and none needs a manual `supabase functions deploy`. It then probes each one and
   fails on 404 / no response / 5xx, so a function that didn't land can't pass green.
-- Migrations: `supabase/migrations/*.sql`, applied to prod by the `migrate` job (idempotent
-  `db push`). **No auto down-migrations** — rollback is a manual `-- down:` block via `psql` +
-  removing the `schema_migrations` row; data-lossy changes restore from a backup. `vercel rollback`
-  reverts the frontend independently.
-- AI panels CORS-block on Vercel **preview** URLs by design (`ALLOWED_ORIGIN` locks to the single
-  prod origin) so previews can't spend the Anthropic budget.
+- Migrations: `supabase/migrations/*.sql`, applied by an idempotent `db push`: to the test project with each
+  merge, to prod with each release. **No auto down-migrations**, also when an older release goes live again —
+  rollback is a manual `-- down:` block via `psql` + removing the `schema_migrations` row; data-lossy changes
+  restore from a backup.
+- The test version and the previews have no Anthropic key, so they can't spend the budget.
 
 ---
 
@@ -257,9 +259,9 @@ renamed file is scanned too.
 
 | To change… | Go to |
 |---|---|
-| A frontend/public var (`VITE_*`) | Vercel env (prod) + your `.env.local` (local) |
+| A frontend/public var (`VITE_*`) | Vercel env (Production, and Preview for the test version; it counts from the next release or merge on) + your `.env.local` (local) |
 | A server secret (Anthropic key, VAPID, dispatch, owner id, webhook) | `supabase secrets set …` on the prod project |
-| A live key: backup, deploy or reminders (§3e) | GitHub → Settings → Environments → `live`. **Never** the repository's own secrets: every branch can read those |
+| A live key: backup, release or reminders (§3e) | GitHub → Settings → Environments → `live`. **Never** the repository's own secrets: every branch can read those |
 | Another CI secret, or a variable | GitHub → Settings → Secrets and variables → Actions |
 | AI budget caps / rate limits / models | **live knobs** — Admin panel → Guardrails (`app_config` via the `set_config` action; models are allowlisted per feature). No deploy. Fallback defaults live in `_shared/guardrails-constants.ts`; the $0.20 per-call ceiling stays a fixed rail hardcoded in TS + two SQL migrations — change all if ever touched |
 | Auth policy (signups off, email confirm, redirect URLs) | Supabase → Authentication |

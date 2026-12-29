@@ -35,14 +35,21 @@
 // object exist here that exists nowhere in the repo", not "is every column identical". A migration
 // that alters a column in place is the other job's territory.
 //
+// AN OLDER RELEASE IS LIVE AGAIN. Going back brings the older files, and the database stays at the newer
+// version (release.yml). What the newer migrations made would then look out-of-band. So when prod has taken
+// a migration that this version lacks and `main` has, nobody is blamed. A migration that stands in no file at
+// all is what this check looks for, and it stays red.
+//
 // Env:
 //   PROD_DB_URL   connection string for production (the session pooler URL — GitHub runners are
 //                 IPv4-only and Supabase direct connections are IPv6, see backup.yml).
 //   LOCAL_DB_URL  connection string for a stack freshly built from supabase/migrations.
+//   MAIN_MIGRATIONS  the folder with main's migrations. Without it, no release counts as an older one.
 //
 // Usage:  PROD_DB_URL=… LOCAL_DB_URL=… node scripts/check-schema-drift.mjs
 //   exit 0 = prod contains nothing the repo lacks; exit 1 = out-of-band object(s) found.
 
+import { readdirSync } from 'node:fs'
 import { Client } from 'pg'
 import { encryptedUnchecked } from './pg-tls.mjs'
 
@@ -82,7 +89,7 @@ function connectionFor(url) {
     : { connectionString: encryptedUnchecked(url), ssl: { rejectUnauthorized: false } }
 }
 
-async function inventory(label, url) {
+async function ask(label, url, sql) {
   const client = new Client(connectionFor(url))
   try {
     await client.connect()
@@ -91,11 +98,25 @@ async function inventory(label, url) {
     process.exit(1)
   }
   try {
-    const { rows } = await client.query(INVENTORY_SQL)
+    const { rows } = await client.query(sql)
     return new Set(rows.map((r) => r.obj))
   } finally {
     await client.end()
   }
+}
+
+/** The migrations that prod has taken, this version lacks and main has. None if one of them stands in no file. */
+async function newerSteps(url, mainFolder) {
+  const files = (folder) => new Set(readdirSync(folder).map((name) => name.split('_')[0]))
+  const taken = await ask(
+    'production',
+    url,
+    'select version as obj from supabase_migrations.schema_migrations',
+  )
+  const ours = files('supabase/migrations')
+  const more = [...taken].filter((version) => !ours.has(version)).sort()
+  const main = mainFolder ? files(mainFolder) : new Set()
+  return more.every((version) => main.has(version)) ? more : []
 }
 
 const PROD_URL = process.env.PROD_DB_URL
@@ -106,8 +127,8 @@ if (!PROD_URL || !LOCAL_URL) {
   process.exit(1)
 }
 
-const prod = await inventory('production', PROD_URL)
-const local = await inventory('the local build', LOCAL_URL)
+const prod = await ask('production', PROD_URL, INVENTORY_SQL)
+const local = await ask('the local build', LOCAL_URL, INVENTORY_SQL)
 
 // A guard that compares against an empty set would pass vacuously. Refuse to report "clean" unless
 // both sides actually produced a schema.
@@ -134,7 +155,13 @@ if (onlyLocal.length) {
   console.warn('')
 }
 
-if (onlyProd.length) {
+const newer = onlyProd.length ? await newerSteps(PROD_URL, process.env.MAIN_MIGRATIONS) : []
+if (newer.length) {
+  console.log(
+    `✓ Schema drift: not compared. An older release is live again, and the database stayed at the newer one: ` +
+      `it has ${newer.join(', ')} from main. This check goes on with the next release.`,
+  )
+} else if (onlyProd.length) {
   console.error(
     `✖ Schema drift: ${onlyProd.length} object(s) exist in PRODUCTION but in no migration:\n`,
   )
@@ -147,9 +174,9 @@ if (onlyProd.length) {
       'or drop it from prod if it is dead.',
   )
   process.exit(1)
+} else {
+  console.log(
+    `✓ Schema drift: production carries no object absent from the repo ` +
+      `(${prod.size} identities compared).`,
+  )
 }
-
-console.log(
-  `✓ Schema drift: production carries no object absent from the repo ` +
-    `(${prod.size} identities compared).`,
-)

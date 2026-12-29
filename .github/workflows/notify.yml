@@ -10,7 +10,7 @@ name: Notify (proactive daily messages)
 # pushes it. Mirrors keepalive.yml / backup.yml: a preflight SKIPS (green) until DISPATCH_SECRET is
 # set, so an unconfigured fork/repo is never red.
 #
-# Config (repo → Settings → Environments → live, which only `main` may use):
+# Config (repo → Settings → Environments → live, whose keys only a release can use):
 #   - Secret   `DISPATCH_SECRET` = a strong shared secret; the SAME value set on the Supabase project
 #                                  (`supabase secrets set DISPATCH_SECRET=…`). Only this workflow and
 #                                  the function know it — it is the function's ONLY caller gate.
@@ -22,12 +22,10 @@ name: Notify (proactive daily messages)
 # supabase/functions/_shared/web-push.ts) + the existing ANTHROPIC_API_KEY. The platform injects
 # SUPABASE_SERVICE_ROLE_KEY. Without VAPID the messages still persist to the inbox — push is skipped.
 #
-# NOTE: scheduled workflows only run from the DEFAULT branch (main) — this takes effect once merged.
-# Trigger manually (workflow_dispatch) from the Actions tab to test.
+# on-time.yml starts it at the release that is live, hourly on the hour (UTC). The function matches each
+# user's LOCAL hour. By hand: Actions → this workflow → Run workflow, at the tag that is live.
 
 on:
-  schedule:
-    - cron: '0 * * * *' # hourly, on the hour (UTC). The function matches each user's LOCAL hour.
   workflow_dispatch:
 
 permissions:
@@ -38,11 +36,27 @@ jobs:
     name: Dispatch due notifications
     runs-on: ubuntu-latest
     environment:
-      name: live # its keys reach jobs on `main` only (KIT-985)
+      name: live # its keys reach only what a release brought (docs/SERVICES.md)
       deployment: false # it holds keys; naming it is not a deploy
     env:
       DISPATCH_URL: https://hknmhkzumkjhylxclrcy.supabase.co/functions/v1/dispatch-messages
     steps:
+      # These three come first in every job with a key: the files of the version that is live, the program from main
+      # beside them (the first one empties the folder), and its question.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+
       - name: Preflight — is the dispatcher configured?
         id: pre
         env:
@@ -72,3 +86,14 @@ jobs:
             200 | 204) echo "dispatched (HTTP $code)" ;;
             *) echo "::error::dispatch-messages returned HTTP $code (expected 200)"; exit 1 ;;
           esac
+
+  # on-time.yml starts this workflow with GitHub's own key, and no `workflow_run` alarm hears of such a run. So it says
+  # it by itself when it is red. A try by hand on a branch is no news.
+  alert:
+    name: Say it when this is red
+    needs: [dispatch]
+    if: failure() && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/pipeline-failure-alert.yml
