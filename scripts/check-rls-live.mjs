@@ -19,6 +19,8 @@
 //      return its row, so the probe can never pass vacuously.
 //   K. One malformed row never stops a job that serves everybody. See runMessageSweepProbe.
 //   L. Only the server books what an AI call cost. See runAiCostServerOnlyProbe.
+//   M. A finished one-off task rings no reminder, and an un-tick brings it back only while the task
+//      isn't due yet. See runFinishedTaskReminderProbe.
 //
 // Boundary: this proves anon (pre-login) cannot read, and flags world-open policies. It does NOT
 // simulate one logged-in user reading another's rows — that owner-scoping (user_id = auth.uid()) is
@@ -38,6 +40,7 @@ const API_URL = process.env.SUPABASE_URL || 'http://127.0.0.1:54321'
 const ANON_KEY = process.env.SUPABASE_ANON_KEY || ''
 
 const EXPOSED_ROLES = ['anon', 'authenticated', 'public']
+const TODAY_UTC = `(now() at time zone 'UTC')::date`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // Public base/partitioned tables that WE own — i.e. excluding any table an installed extension
@@ -413,6 +416,176 @@ async function runAiCostServerOnlyProbe(client, failures) {
           `the pool and for the row's owner, and none after it.`,
       )
     }
+  } finally {
+    await client.query('rollback')
+  }
+}
+
+// M. A finished one-off task rings no reminder (migration 20261228234500). Each case is one user with
+// one task: its reminder times, when it was ticked, and whether it is un-ticked again (as
+// `authenticated`, through set_task_undone, the way the app does it). Then the two sweeps run in the
+// dispatcher's order and the case says which reminders must be due, with the lead time each one
+// names. All times are minutes from now. All inside one transaction that is rolled back.
+async function runFinishedTaskReminderProbe(client, failures) {
+  const one = async (sql, params) => (await client.query(sql, params)).rows[0]
+  const at = (minutes) => `date_trunc('minute', now()) + make_interval(mins => ${Number(minutes)})`
+  const addCase = async (setup) => {
+    const { due, offsets, ticked, recurring = null, delivered = false, timezone = 'UTC' } = setup
+    const { id: uid } = await one(
+      `insert into auth.users (id) values (gen_random_uuid()) returning id`,
+    )
+    await client.query(
+      `insert into public.user_schedule (user_id, timezone, config) values ($1, $2, '{}')`,
+      [uid, timezone],
+    )
+    const { id: task } = await one(
+      `insert into public.tasks (user_id, text, due, due_time, recurring)
+       values ($1, '_probe', ((${at(due)}) at time zone 'UTC')::date,
+               ((${at(due)}) at time zone 'UTC')::time, $2) returning id`,
+      [uid, recurring],
+    )
+    for (const offset of offsets) {
+      await client.query(
+        `insert into public.task_reminders (user_id, task_id, offset_minutes, fire_at, sent_at)
+         values ($1, $2, $3, ${at(due - offset)}, case when $4 then ${at(due - offset)} end)`,
+        [uid, task, offset, delivered],
+      )
+    }
+    if (ticked !== undefined) {
+      await client.query(`update public.tasks set completed_at = ${at(ticked)} where id = $1`, [
+        task,
+      ])
+    }
+    return { uid, task }
+  }
+  const untick = async ({ uid, task }) => {
+    await client.query(`set local role authenticated`)
+    await client.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid])
+    await client.query(`select public.set_task_undone(${TODAY_UTC}, $1)`, [task])
+    await client.query('reset role')
+  }
+  const sweep = async ({ task }) => {
+    await client.query(`select public.expire_stale_reminders()`)
+    const { rows } = await client.query(
+      `select offset_minutes from public.due_task_reminders(2000) where task_id = $1 order by 1`,
+      [task],
+    )
+    return rows.map((r) => r.offset_minutes)
+  }
+
+  await client.query('begin')
+  try {
+    for (const { label, setup, sweepWhileTicked = false, undo = false, wanted } of [
+      {
+        label: 'a live task (control)',
+        setup: { due: -1, offsets: [0] },
+        wanted: [0],
+      },
+      {
+        label: 'a task finished on an earlier day',
+        setup: { due: -1, offsets: [0], ticked: -1500 },
+        wanted: [],
+      },
+      {
+        label: 'a repeating chore that carries a finished mark',
+        setup: { due: -1, offsets: [0], ticked: -1500, recurring: { frequencyDays: 1 } },
+        wanted: [0],
+      },
+      {
+        label: 'a task un-ticked after its due time',
+        setup: { due: -1, offsets: [0], ticked: -1500 },
+        undo: true,
+        wanted: [],
+      },
+      {
+        label: 'a task un-ticked before its due time, the reminder still ahead',
+        setup: { due: 600, offsets: [0], ticked: -1500 },
+        undo: true,
+        wanted: [],
+      },
+      {
+        label: 'a task un-ticked before its due time, after the reminder time had passed',
+        setup: { due: 600, offsets: [1440], ticked: -1500 },
+        sweepWhileTicked: true,
+        undo: true,
+        wanted: [600],
+      },
+      {
+        label: 'a task whose two reminder times both passed while it was ticked',
+        setup: { due: 600, offsets: [1440, 720], ticked: -1500 },
+        sweepWhileTicked: true,
+        undo: true,
+        wanted: [600],
+      },
+      {
+        label: 'a task whose two reminder times passed within the last hour of being ticked',
+        setup: { due: 600, offsets: [630, 620], ticked: -1500 },
+        undo: true,
+        wanted: [600],
+      },
+      {
+        label: 'a task of a user with an unknown time zone, un-ticked after its due time',
+        setup: { due: -1, offsets: [0], ticked: -1500, timezone: 'Nowhere/Nothing' },
+        undo: true,
+        wanted: [],
+      },
+      {
+        label: 'a task whose reminder went out before it was ticked',
+        setup: { due: 600, offsets: [1440], ticked: -10, delivered: true },
+        undo: true,
+        wanted: [],
+      },
+    ]) {
+      await client.query('savepoint sp')
+      try {
+        const c = await addCase(setup)
+        if (sweepWhileTicked) await sweep(c)
+        if (undo) await untick(c)
+        const got = await sweep(c)
+        // Due times are whole minutes and the lead time is rounded up, so these are exact.
+        if (got.join() !== wanted.join()) {
+          failures.push(
+            `finished-task reminders: ${label} — expected reminders due with lead times ` +
+              `[${wanted}], got [${got}].`,
+          )
+        }
+        // "Still ahead" must mean the reminder is kept for its own time, not merely silent now.
+        if (undo && setup.due > 0 && setup.offsets[0] === 0) {
+          const { n } = await one(
+            `select count(*)::int as n from public.task_reminders
+              where task_id = $1 and sent_at is null and fire_at = ${at(setup.due)}`,
+            [c.task],
+          )
+          if (n !== 1) failures.push(`finished-task reminders: ${label} — the reminder is gone.`)
+        }
+      } catch (e) {
+        failures.push(`finished-task reminders: ${label} raised (${e.code} ${e.message}).`)
+      }
+      await client.query('rollback to savepoint sp')
+    }
+
+    // A date that no time of day fits on must not stop the sweep, which runs for everybody.
+    await client.query('savepoint sp')
+    try {
+      const good = await addCase({ due: -1, offsets: [0] })
+      const bad = await addCase({ due: -1, offsets: [0] })
+      await client.query(`delete from public.task_reminders where task_id = $1`, [bad.task])
+      await client.query(`update public.tasks set due = '300000-01-01' where id = $1`, [bad.task])
+      await client.query(
+        `insert into public.task_reminders (user_id, task_id, offset_minutes, fire_at)
+         values ($1, $2, 0, now())`,
+        [bad.uid, bad.task],
+      )
+      if ((await sweep(good)).length !== 1 || (await sweep(bad)).length !== 1) {
+        failures.push('finished-task reminders: a due date far out of range lost a reminder.')
+      }
+    } catch (e) {
+      failures.push(
+        `finished-task reminders: a due date far out of range in ONE row made a sweep raise ` +
+          `(${e.code} ${e.message}), so nobody would get reminders.`,
+      )
+    }
+    await client.query('rollback to savepoint sp')
   } finally {
     await client.query('rollback')
   }
@@ -906,6 +1079,9 @@ async function main() {
 
     // L. What an AI call cost is booked by the server only.
     await runAiCostServerOnlyProbe(client, failures)
+
+    // M. A finished one-off task rings no reminder; an un-tick before the due time brings it back.
+    await runFinishedTaskReminderProbe(client, failures)
 
     // F. ai_usage direct writes are revoked; the DEFINER guardrail RPCs are the only write path.
     await runAiUsageGrantProbe(client, failures)
