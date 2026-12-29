@@ -1,0 +1,236 @@
+# A release goes live. This starts when you press "Publish release" on GitHub, and at no other time.
+#
+#   may    Did you press it? Is this version on main, is it the newest release, are its checks green?
+#   own    What this project needs besides its files.
+#   live   The live branch gets the files of this version. The hosting service shows that branch to everybody.
+#   look   Does it answer?
+#   tell   The release's text on GitHub says how it went, and has a link for the way back.
+#
+# If one says no, those after it don't start. Only `tell` always does.
+#
+# For whoever changes this file:
+# - A release brings its own copy of this file along, an old one too. The program that it asks is always the newest, from
+#   main. So the names of the jobs, of their outputs and of the variables here stay as they are.
+# - Each job with the place `live` asks the program first. Whoever may send changes here can start an old run again.
+# - Never write ${{ }} into a line under `run:`. A title could give an order there. Hand it over under `env:`.
+# - Give a key only to the one step that needs it.
+#
+# make_files.py wrote this file once. From then on it belongs to the project, and nothing writes over it.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+# One after the other. When its turn comes, a release looks again whether a newer one is there. If so, it stays out.
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  may:
+    name: May it go live?
+    if: startsWith(github.event.release.tag_name, 'release-') && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.may.outputs.tag }}
+      number: ${{ steps.may.outputs.number }}
+      name: ${{ steps.may.outputs.name }}
+      back: ${{ steps.may.outputs.back }}
+      stays: ${{ steps.may.outputs.stays }}
+      why: ${{ steps.may.outputs.why }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: Who pressed, and is this version good?
+        id: may
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/crew/release.py may
+
+  own:
+    name: What this project needs besides its files
+    needs: may
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: live
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      why: ${{ steps.may.outputs.why }}
+    steps:
+      # The files of this version. They come first, because this step empties the folder.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The program from main, in a folder of its own
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        id: may
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+      - name: Take that folder away again, so that nothing of it goes live
+        run: rm -r .now
+
+      # Named by its commit, because the steps after it hold keys.
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: 2.107.0
+
+      # The line with `if:` stays: when an older version comes back, the database stays as it is.
+      #
+      # The address holds the database's password: it stays in `env` (no `set -x`, no `--debug`), or it shows up in the log.
+      # --include-all: apply migrations whose version sorts BEFORE the last one already on remote. Parallel feature branches
+      #   routinely merge migrations out of timestamp order; without this, db push hard-stops on the first such file.
+      # --dry-run only names what is new, for the log. If it can't, nothing was changed yet.
+      # `yes |`: db push has NO --yes flag and can hang on a "[Y/n]" prompt on some CI runners (supabase/cli#2238). What
+      #   counts is db push's own answer, the last in that line. So no `pipefail` here: `yes` always ends with an error.
+      # A step past its limit fails, and a job past its limit counts as cancelled, which no alarm hears.
+      - name: The database takes its new steps
+        if: steps.may.outputs.back != 'true'
+        timeout-minutes: 10
+        env:
+          SUPABASE_DB_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::BACKUP_DATABASE_URL is not set, so nothing was changed. Set it (Settings → Environments → live) and re-run the failed jobs."
+            exit 1
+          fi
+          supabase db push --db-url "$SUPABASE_DB_URL" --include-all --dry-run
+          yes | supabase db push --db-url "$SUPABASE_DB_URL" --include-all
+
+      # After the database, so that no function runs with a schema that it doesn't know. These also run when an older
+      # version comes back: then the functions of that version go out again.
+      # The live project's number is no secret. It is written HERE and not read from a repository variable: anyone who can
+      # push to the repository can edit a variable. Only a merge edits this file.
+      - name: The functions go to where they run
+        timeout-minutes: 15
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: hknmhkzumkjhylxclrcy
+        run: bash .github/scripts/functions.sh deploy
+      - name: Does each function answer?
+        timeout-minutes: 15
+        env:
+          SUPABASE_PROJECT_REF: hknmhkzumkjhylxclrcy
+        run: bash .github/scripts/functions.sh look
+
+  live:
+    name: The live branch gets this version
+    needs:
+      - may
+      - own
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: live
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.set.outputs.commit }}
+      why: ${{ steps.may.outputs.why || steps.set.outputs.why }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        id: may
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/crew/release.py may
+      - name: The helper signs in, only for the files of this project
+        id: helper
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.CREW_HELPER_ID }}
+          private-key: ${{ secrets.CREW_HELPER_KEY }}
+          permission-contents: write
+      - name: The live branch gets the files
+        id: set
+        env:
+          GH_TOKEN: ${{ steps.helper.outputs.token }}
+          HELPER: ${{ steps.helper.outputs.app-slug }}
+        run: python3 .github/crew/release.py set
+
+  look:
+    name: Does it answer?
+    needs:
+      - may
+      - own
+      - live
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+      deployments: read
+    outputs:
+      says: ${{ steps.look.outputs.says }}
+      why: ${{ steps.look.outputs.why }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: Has the hosting service taken it over, and does it answer?
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIVE_COMMIT: ${{ needs.live.outputs.commit }}
+          # One line for each: the number that it answers with when all is well, and the address. {number} becomes 15 or 1.4.2.
+          ADDRESSES: |
+            200 https://todoclaw-psi.vercel.app
+            401 https://hknmhkzumkjhylxclrcy.supabase.co/rest/v1/
+        run: python3 .github/crew/release.py look
+
+  tell:
+    name: Write down how it went
+    needs:
+      - may
+      - own
+      - live
+      - look
+    if: always() && needs.may.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: The release's text says how it went
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/crew/release.py tell

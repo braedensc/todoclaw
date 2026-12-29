@@ -67,3 +67,34 @@ jobs:
             # may mean the project is down or (still) paused — fail so a real problem is visible.
             *) echo "::error::Unexpected REST status $code — the project may be unreachable or paused"; exit 1 ;;
           esac
+
+  # The test version's project (test-site.yml) would pause the same way, and then a merge could not reach it any more.
+  # Asked without a sign-in, `admin` says no (401). Before that it counts the caller in the database: that is the activity.
+  # The project's number stands in its database's address. This job gets that key only to read the number out of it.
+  test:
+    name: Ping the test version (anti-pause)
+    runs-on: ubuntu-latest
+    environment:
+      name: test
+      deployment: false
+    steps:
+      - name: Ask one of its functions
+        env:
+          DATABASE: ${{ secrets.TEST_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE" ]; then
+            echo "::notice::There is no test version: TEST_DATABASE_URL is not set in the environment test. Skipping."
+            exit 0
+          fi
+          ref=${DATABASE#*://postgres.}
+          ref=${ref%%:*}
+          if [ "${#ref}" -ne 20 ]; then
+            echo "::error::TEST_DATABASE_URL is not the Session pooler's address (docs/SERVICES.md, Test version)."
+            exit 1
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --max-time 30 "https://$ref.supabase.co/functions/v1/admin" || true)
+          echo "The test version responded: HTTP $code"
+          case "$code" in
+            401 | 403 | 429) echo "keep-alive ok (HTTP $code)" ;;
+            *) echo "::error::Unexpected status $code. Is the test project paused? Its page at Supabase has a button that wakes it."; exit 1 ;;
+          esac

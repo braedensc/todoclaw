@@ -339,10 +339,10 @@ mirroring the security model in `CLAUDE.md`:
      merge sent straight to GitHub's API is blocked too (TOD-203): a write to
      `/pulls/<n>/merge` from `gh api`, `curl` or `wget`, and the GraphQL
      mutations that merge, switch on auto-merge or queue a merge. Reading a PR,
-     its checks and its merge state through the API stays allowed. One kind
-     of pull request merges without him, and without Claude: a green Dependabot
-     update for npm, merged by `dependabot-merge.yml` after its gate passes
-     (ADR 2026-12-23).
+     its checks and its merge state through the API stays allowed. No pull
+     request merges without Braeden for now: `crew-merge.yml` could do it for
+     small green Dependabot updates for npm, and `.github/crew/settings.json`
+     keeps it off.
    - Blocks `gh pr review --approve` in every spelling that yields an APPROVE
      event — flag, shorthand cluster (`-ab`), the bare interactive form, the
      REST/GraphQL endpoints, and a hand-rolled `curl` at `api.github.com`.

@@ -67,7 +67,8 @@ are the deliberately-deferred backup least-privilege hardening (ADR-0006/ADR-002
 
 ## Production deploy & backups — Stage 1 PR #3
 
-> One production Supabase project = prod; local Docker = dev. No staging (zero cost). **Status
+> One production Supabase project = prod; local Docker = dev; a second free project with made-up data =
+> the [test version](#test-version--a-second-supabase-project). **Status
 > 2026-07-02: provisioning DONE** — project live, secrets set, backups verified. The checklist
 > below is the historical record + the deferred backup-hardening items.
 
@@ -191,6 +192,48 @@ Secret only for log-masking hygiene. Until both are set the workflow runs green 
 (same pattern as the backup job). Scheduled workflows only run from `main`, so it activates on
 merge — trigger it once manually from the **Actions** tab (`workflow_dispatch`) to confirm it
 returns a `200`/`401` (both mean the project is awake).
+
+A second job there does the same for the test version below: it asks one of its functions, and needs no
+key of its own.
+
+---
+
+## Test version — a second Supabase project
+
+`.github/workflows/test-site.yml` brings every merge to a Supabase project of its own, first the
+migrations, then the Edge Functions. So a change of the database is tried there before a release brings it
+to prod. That project holds made-up data only, never a copy of prod.
+
+It lies in a Supabase **organization of its own**. The free plan counts traffic and function calls for a
+whole organization, and over a limit Supabase refuses every request (17 days in December 2026). There the
+test version can't use up what prod needs. Two active free projects is the most that one person gets.
+
+**GitHub** (repo → Settings → Environments → **`test`**, which only `main` may use). Every name begins with
+`TEST_`: if a key is missing there, GitHub takes one of the same name from outside, and that one may open
+prod.
+
+| Name | Kind | Value |
+|---|---|---|
+| `TEST_DATABASE_URL` | Secret | the test project's **Session-pooler** address with its database password, like `BACKUP_DATABASE_URL` above. The jobs read the project's ref out of it, and refuse the ref of prod |
+| `TEST_SUPABASE_ACCESS_TOKEN` | Secret | an access token for **this one project** (dashboard → Account → Access Tokens), with **Edge Functions: Read and write** and nothing else. A token for the whole account would open prod, too |
+
+**Supabase**, by hand in the dashboard of the test project (`supabase/config.toml` is only the local mirror
+of such settings):
+
+| Setting | Where | Value |
+|---|---|---|
+| Sign-ups and anonymous sign-ins | Authentication → Sign In / Providers | both off |
+| Site URL and redirect allow-list | Authentication → URL Configuration | the address of the test version, in both |
+| The made-up person | Authentication → Users → Add user | one, confirmed at once, with an address at `example.com`: nobody gets mail there |
+| `ALLOWED_ORIGIN` | Edge Functions → Secrets | the address of the test version. Without it the browser refuses each function's answer |
+
+Left out on purpose:
+
+| Not set there | So |
+|---|---|
+| `ANTHROPIC_API_KEY` | the AI panels answer with an error, and nothing costs money |
+| `VAPID_*`, and the Vault entries `dispatch_messages_url`, `dispatch_reminders_url`, `dispatch_secret` | `pg_cron` ticks there, too, but has nothing to call. No reminder and no push goes out |
+| `OWNER_USER_ID`, `AI_SPEND_ALERT_WEBHOOK_URL`, an SMTP sender | nobody is owner there, and no alert goes out |
 
 ---
 

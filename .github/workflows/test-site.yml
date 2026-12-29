@@ -1,0 +1,112 @@
+# After each merge the test site gets what a hosting service does not bring by itself: the database takes its new steps.
+#
+# This never touches what is live. Its keys come from the place `test`, and they open only the test site and its database.
+# It always takes the newest version of main, also when somebody starts an old run again.
+#
+# For whoever changes this file:
+# - Every key and every number in the place `test` has a name that begins with TEST_. If one is missing there, GitHub
+#   takes one of the same name from outside, and that one may open what is live.
+# - A key for a whole account opens what is live, too. Take one that opens only the test site.
+#
+# make_files.py wrote this file once. From then on it belongs to the project, and nothing writes over it.
+name: Test site
+
+on:
+  push:
+    branches: ['main']
+
+permissions: {}
+
+# One after the other. If several wait, GitHub keeps only the last one, and that one brings everything.
+concurrency:
+  group: test-site
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: The test site gets the newest version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: test
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # LIVE_DATABASE is the live project's number, and no secret. It is written HERE and not read from a repository
+      # variable: anyone who can push to the repository can edit a variable. Only a merge edits this file.
+      # The test project's number stands in the address of its database. So the functions below always go to the same
+      # project as the database, and nobody has to type that number a second time.
+      - name: This must not be the live database
+        id: which
+        env:
+          LIVE_DATABASE: hknmhkzumkjhylxclrcy
+          DATABASE: ${{ secrets.TEST_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE" ]; then
+            echo "::error::TEST_DATABASE_URL is missing. Set it under Settings → Environments → test. docs/SERVICES.md says what it is."
+            exit 1
+          fi
+          case "$DATABASE" in
+            *"$LIVE_DATABASE"*)
+              echo "::error::This key opens the live database. The place test needs a key for the test database."
+              exit 1
+              ;;
+          esac
+          ref=${DATABASE#*://postgres.}
+          ref=${ref%%:*}
+          case "$ref" in
+            *[!a-z]*) ref="" ;;
+          esac
+          if [ "${#ref}" -ne 20 ]; then
+            echo "::error::TEST_DATABASE_URL is not the Session pooler's address. That one begins with postgresql://postgres. and the project's 20 letters (Supabase → Connect → Session pooler)."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # A key for the whole account opens the live project, too, and GitHub's form can't show that. So Supabase is asked,
+      # before anything is changed. It only reads. The right key gets a 403 there, and only a clear yes stops this job.
+      - name: Its key for the functions must not open the live project
+        env:
+          LIVE_PROJECT: hknmhkzumkjhylxclrcy
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.TEST_SUPABASE_ACCESS_TOKEN }}
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$LIVE_PROJECT/functions" || true)
+          if [ "$code" = 200 ]; then
+            echo "::error::TEST_SUPABASE_ACCESS_TOKEN opens the live project, too. Make one that opens only the test project (docs/SERVICES.md), put it in the place of this one (Settings → Environments → test), delete this one at Supabase, and re-run the failed jobs."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: 2.107.0
+
+      # The same commands as in release.yml, which says why they look like this. Here a new step of the database is tried
+      # for the first time.
+      - name: The test database takes the new steps
+        timeout-minutes: 10
+        env:
+          SUPABASE_DB_URL: ${{ secrets.TEST_DATABASE_URL }}
+        run: |
+          supabase db push --db-url "$SUPABASE_DB_URL" --include-all --dry-run
+          yes | supabase db push --db-url "$SUPABASE_DB_URL" --include-all
+
+      # The key opens only the test project. A key for the whole account would open the live one, too.
+      - name: The functions go to the test version
+        timeout-minutes: 15
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.TEST_SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ steps.which.outputs.ref }}
+        run: bash .github/scripts/functions.sh deploy
+      - name: Does each function answer?
+        timeout-minutes: 15
+        env:
+          SUPABASE_PROJECT_REF: ${{ steps.which.outputs.ref }}
+        run: bash .github/scripts/functions.sh look

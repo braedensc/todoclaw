@@ -42,10 +42,10 @@ on:
       # it runs every two hours with no pull request of its own to go red on, so
       # without this it is red only in the Actions tab (TOD-125 review).
       - 'PR conflict monitor'
-      # It runs from main with no pull request of its own to go red on. A failure there
-      # means it could not read GitHub, GitHub refused a merge the gate passed, or it merged
-      # and then could not start CI on main (ADR 2026-12-23).
-      - 'Dependabot merge'
+      # These two run from main with no pull request of their own to go red on. Red means: the test
+      # version did not get what was merged, or nobody could tell what may be merged without a person.
+      - 'Test site'
+      - 'Crew merge'
       # The two checks that watch the live app (scripts/check-app-up.mjs). Red means that they
       # could not look or could not tell, so until that is fixed nobody watches the app. When it is
       # down, or its database fills up, they stay green and open their own issue.
