@@ -1,6 +1,8 @@
 # ADR 2026-12-23 — A green Dependabot update for npm merges without a person
 
-**Date:** 2026-12-23 · **Post-launch** (merge policy, supply chain) · **Status:** Accepted
+**Date:** 2026-12-23 · **Post-launch** (merge policy, supply chain) · **Status:** Superseded
+on 2026-12-28 by `.github/workflows/crew-merge.yml`. `.github/crew/merge.py` says at its top what holds an
+update back, and `docs/INVENTORY.md` §4b how to switch it off. The reasons below still hold.
 
 Until now every merge into `main` was Braeden's click. Since #453 and #465 Dependabot opens
 grouped npm updates each week: major versions skipped, a 7-day cooldown, the React packages in
