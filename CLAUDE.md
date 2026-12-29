@@ -81,7 +81,8 @@ npm run device-lab     # Phone-matrix layout lab (local, needs `supabase start`)
 supabase migration new <name>    # New migration
 supabase db reset                # Reset local DB + re-run migrations
 
-# Deploy (CI does this on merge to main — don't run manually against prod)
+# Go live: main is the test version. Only a release that Braeden publishes reaches prod
+# (docs/SERVICES.md, "How a version goes live"). Never run a deploy or `db push` against prod by hand.
 vercel                 # Preview deploy
 ```
 

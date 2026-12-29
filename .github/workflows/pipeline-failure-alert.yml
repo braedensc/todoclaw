@@ -26,17 +26,21 @@ name: Pipeline failure alert
 # to their fail-loud variants or this alert is blind to half-deploys.
 # ══════════════════════════════════════════════════════════════════════════════
 
+# TWO WAYS IN (todoclaw's own). A `workflow_run` hears of runs that the clock, a push or a person started. It never
+# hears of a run that a job started with GitHub's own key, and on-time.yml starts every job by the clock that needs a
+# key for prod in that way. So those jobs call this file themselves when they are red (`workflow_call`).
+
 on:
+  workflow_call:
   workflow_run:
     # Watch list — EDIT ME. Each entry must match a watched workflow's top-level
     # `name:` exactly. Narrowed for todoclaw to the post-merge workflows nothing
-    # else covers. `'Deploy (prod)'` is deliberately ABSENT: this repo's own
+    # else covers. `'Release'` is deliberately ABSENT: this repo's own
     # `deploy-failure-alert.yml` was purpose-built for it and already watches it,
     # and the two title their issues differently, so the exact-title dedupe below
     # cannot collapse them (docs/PIPELINE-ACTIVATION.md).
     workflows:
       - 'CI'
-      - 'DB Backup'
       # A conflict-monitor pass that COULD NOT TELL whether a pull request is
       # conflicted exits non-zero, and that is the one failure nobody would see:
       # it runs every two hours with no pull request of its own to go red on, so
@@ -46,11 +50,13 @@ on:
       # version did not get what was merged, or nobody could tell what may be merged without a person.
       - 'Test site'
       - 'Crew merge'
-      # The two checks that watch the live app (scripts/check-app-up.mjs). Red means that they
-      # could not look or could not tell, so until that is fixed nobody watches the app. When it is
-      # down, or its database fills up, they stay green and open their own issue.
+      # Starts the backup, the health check, the daily database check and the messages at the version
+      # that is live. Red means: they did not start.
+      - 'On time'
+      # The check that watches the live app (scripts/check-app-up.mjs). Red means that it could not
+      # look or could not tell, so until that is fixed nobody watches the app. When it is down, it
+      # stays green and opens its own issue.
       - 'App uptime check'
-      - 'Cron health check'
     types: [completed]
 
 permissions:
@@ -62,22 +68,33 @@ jobs:
     name: Open an issue on pipeline failure
     # Only failures on main alert — a red run on a feature branch is the PR
     # author's normal feedback loop, not an outage.
+    # A job that calls this one has looked already whether it failed.
     if: >-
+      github.event_name != 'workflow_run' || (
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/github-script@v9
         with:
           script: |
-            const run = context.payload.workflow_run
             const owner = context.repo.owner
             const repo = context.repo.repo
+            // Without a payload another workflow calls this one, and the run in question is this one.
+            const heard = context.payload.workflow_run
+            const run = heard ?? {
+              name: context.workflow,
+              id: context.runId,
+              run_number: context.runNumber,
+              html_url: `https://github.com/${owner}/${repo}/actions/runs/${context.runId}`,
+              head_branch: context.ref.replace('refs/tags/', ''),
+              head_sha: context.sha,
+            }
             // The stable title IS the dedupe key — change it and you fork a second
             // issue instead of commenting on the existing one. One issue per watched
             // workflow (run.name), regardless of how many runs fail.
-            const title = `🚨 ${run.name} is failing on main`
+            const title = `🚨 ${run.name} is failing${heard ? ' on main' : ''}`
             const body = [
               `**${run.name}** run [#${run.run_number}](${run.html_url}) finished with \`failure\` on \`${run.head_branch}\` (commit \`${run.head_sha.slice(0, 7)}\`).`,
               '',
@@ -91,15 +108,16 @@ jobs:
               // which a solo owner can silently miss. Repeated on EVERY comment so
               // a still-failing pipeline keeps nudging instead of going quiet after
               // the first (missed) issue.
-              `cc @${owner} — this pipeline is broken on main until resolved.`,
+              `cc @${owner} — this pipeline is broken${heard ? ' on main' : ''} until resolved.`,
             ].join('\n')
             const open = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 })
             // Todoclaw's own rule: while the back end is down, the app's own issue says so once
-            // (scripts/check-app-up.mjs). A database that gives the cron check no answer then is no news.
+            // (scripts/check-app-up.mjs). That a job by the clock gets no answer from it then is no news.
+            // A backup that was not made is.
             const alarm = (i) =>
               i.user?.login === 'github-actions[bot]' &&
               /<!-- alarm:app (?!.*("over"|\["page"\]))/.test(i.body || '')
-            if (run.name === 'Cron health check' && open.data.some(alarm)) {
+            if (!heard && run.name !== 'DB Backup' && open.data.some(alarm)) {
               core.info('The app is down, and its own issue says so.')
               return
             }

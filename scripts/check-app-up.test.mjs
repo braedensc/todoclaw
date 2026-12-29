@@ -531,6 +531,13 @@ describe('the size of the database', () => {
 describe('the workflows', () => {
   const read = (name) => readFileSync(`.github/workflows/${name}`, 'utf8')
   const alert = read('pipeline-failure-alert.yml')
+  // on-time.yml starts this one with GitHub's own key. No `workflow_run` hears of that, so it calls the alert itself.
+  const calls = `    if: failure() && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/pipeline-failure-alert.yml
+`
   /** What a step really runs: the first `run: |` or `script: |` after `start`. */
   const linesOf = (file, start, key) => {
     const lines = read(file).split(start)[1].split(`${key}: |\n`)[1].split('\n')
@@ -543,13 +550,20 @@ describe('the workflows', () => {
     [
       'frontend-uptime.yml',
       'checkApp',
+      (text) => alert.includes(`- '${text.match(/^name: (.*)$/m)[1]}'`),
       'SUPABASE_URL: ${{ vars.SUPABASE_URL }}',
       'SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}',
     ],
-    ['cron-health.yml', 'checkSize', 'id: size', 'DB_BYTES: ${{ steps.size.outputs.bytes }}'],
+    [
+      'cron-health.yml',
+      'checkSize',
+      (text) => text.includes(`    needs: [health, size]\n${calls}`),
+      'id: size',
+      'DB_BYTES: ${{ steps.size.outputs.bytes }}',
+    ],
   ])(
     '%s calls %s, may do no more than before, and a red run is reported',
-    (file, name, ...lines) => {
+    (file, name, reported, ...lines) => {
       const text = read(file)
       expect(text).toContain(`const { ${name} } = await import(`)
       expect(text).toContain('/scripts/check-app-up.mjs`)')
@@ -559,10 +573,10 @@ describe('the workflows', () => {
       expect(text.match(/^permissions:\n(?: .*\n)+/m)[0]).toBe(
         'permissions:\n  contents: read\n  issues: write\n',
       )
-      expect(alert).toContain(`- '${text.match(/^name: (.*)$/m)[1]}'`)
+      expect(reported(text)).toBe(true)
       expect(text).toMatch(/^concurrency: \S+$/m) // two runs at once would open two issues
       expect(text).toMatch(
-        /uses: actions\/checkout@v\d+\n(?: +if: .*\n)? +with:\n +persist-credentials: false/,
+        /uses: actions\/checkout@(?:v\d+|[0-9a-f]{40} # v\S+)\n +with:\n +persist-credentials: false/,
       )
     },
   )
@@ -613,12 +627,11 @@ describe('the workflows', () => {
     } finally {
       rmSync(dir, { recursive: true })
     }
-    // Asked even when a step before it failed, and judged only when there was an answer.
-    const ifs = [...read('cron-health.yml').matchAll(/^ {8}if: \$\{\{ (.*) \}\}$/gm)].map(
-      (m) => m[1],
-    )
-    const answered = "!cancelled() && steps.size.outcome == 'success'"
-    expect(ifs).toEqual(['!cancelled()', answered, answered])
+    // Asked even when the other check failed, because it is a job of its own. Judged only when there was an answer, and
+    // never after a No of the first question, because no step in it has a condition.
+    const job = read('cron-health.yml').split('\n  size:\n')[1].split('\n  alert:\n')[0]
+    expect(job).toContain('run: python3 .now/.github/crew/release.py may\n')
+    expect(job).not.toMatch(/^ +(if|needs|continue-on-error):/m)
   })
 
   // The two places where a failing cron health check reaches the owner, run for real.
@@ -630,8 +643,20 @@ describe('the workflows', () => {
   }
   const isRed = (w, file) => {
     const name = read(file).match(/^name: (.*)$/m)[1]
-    const workflow_run = { name, head_sha: 'abc' }
-    return play(w, 'pipeline-failure-alert.yml', 'steps:', { workflow_run })
+    if (!read(file).includes(calls)) {
+      const workflow_run = { name, head_sha: 'abc' }
+      return play(w, 'pipeline-failure-alert.yml', 'steps:', { workflow_run })
+    }
+    // It calls the alert: then GitHub describes the run that called, and not one that ended.
+    const run = {
+      workflow: name,
+      runId: 7,
+      runNumber: 3,
+      ref: 'refs/tags/release-2',
+      sha: 'abcdef0123',
+    }
+    w.tools.context = { ...w.tools.context, ...run }
+    return play(w, 'pipeline-failure-alert.yml', 'steps:', {})
   }
   const cronCheckFails = async (w) => {
     const step = 'name: Open/update a cron-health issue'
@@ -645,9 +670,33 @@ describe('the workflows', () => {
     await cronCheckFails(w)
     await cronCheckFails(w)
     expect(w.sent).toHaveLength(1)
-    // A red check of the app itself is told: then nobody knows whether the app is back.
+    // A red check of the app itself is told: then nobody knows whether the app is back. So is a missed backup.
     await isRed(w, 'frontend-uptime.yml')
-    expect(w.sent).toHaveLength(2)
+    await isRed(w, 'backup.yml')
+    expect(w.sent.slice(1).map((m) => m.what)).toEqual([
+      'a new issue: 🚨 App uptime check is failing on main',
+      'a new issue: 🚨 DB Backup is failing',
+    ])
+    expect(w.sent[2].body).toContain(
+      '**DB Backup** run [#3](https://github.com/the-owner/todoclaw/actions/runs/7) finished with `failure` on `release-2` (commit `abcdef0`).',
+    )
+  })
+
+  it('every job that on-time.yml starts says it by itself when it is red', () => {
+    const started = [...read('on-time.yml').matchAll(/^ {12}\S.* {2}(\S+\.yml)$/gm)].map(
+      (m) => m[1],
+    )
+    expect(started).toEqual(['backup.yml', 'cron-health.yml', 'migration-drift.yml', 'notify.yml'])
+    for (const file of started) {
+      const text = read(file)
+      const jobs = [...text.split('\njobs:\n')[1].matchAll(/^ {2}(\w+):$/gm)].map((m) => m[1])
+      expect(jobs.pop()).toBe('alert')
+      expect(text).toContain(`    needs: [${jobs.join(', ')}]\n${calls}`)
+      // Started by the clock itself it would run on main, which has no key for what is live.
+      expect(text).toMatch(/^on:\n {2}workflow_dispatch:\n\n/m)
+    }
+    expect(alert).toMatch(/^on:\n {2}workflow_call:\n {2}workflow_run:\n/m)
+    expect(alert).toContain("- 'On time'\n")
   })
 
   it.each([
@@ -676,7 +725,7 @@ describe('the workflows', () => {
     await cronCheckFails(w)
     expect(w.sent.slice(before).map((m) => m.what)).toEqual([
       'a new issue: 🚨 Cron / dispatch jobs are failing',
-      'a new issue: 🚨 Cron health check is failing on main',
+      'a new issue: 🚨 Cron health check is failing',
     ])
   })
 })

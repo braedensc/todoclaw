@@ -202,7 +202,7 @@ credential exists.
 | Workflow | Trigger | Secrets | Variables |
 |---|---|---|---|
 | `pipeline-safe-outputs.yml` | `workflow_call` (never standalone) | `LINEAR_API_KEY` | — |
-| `pipeline-failure-alert.yml` | `workflow_run` (its own watch list) | none | — |
+| `pipeline-failure-alert.yml` | `workflow_run` (its own watch list), `workflow_call` (the jobs that `on-time.yml` starts) | none | — |
 | `pipeline-review.yml` | `pull_request`, manual | `ANTHROPIC_API_KEY`, `LINEAR_API_KEY` | `PIPELINE_REVIEW_MODEL` (opt) |
 | `pipeline-dispatch.yml` | cron `*/15`, manual, `repository_dispatch` | `LINEAR_API_KEY`, `ANTHROPIC_API_KEY`, **push credential** | `PIPELINE_APP_ID`, `PIPELINE_MODEL` (opt), `PIPELINE_DISPATCH_ENABLED` (kill switch) |
 | `pipeline-bounce.yml` | `workflow_run`, manual | `LINEAR_API_KEY`, `ANTHROPIC_API_KEY`, **push credential** | `PIPELINE_APP_ID`, `PIPELINE_MODEL` (opt) |
@@ -279,20 +279,21 @@ and their titles differ (`🚨 Production deploy is failing` vs
 `🚨 Deploy (prod) is failing on main`), so they could not dedupe against each
 other: one failed deploy meant two issues and two notifications.
 
-**Prod deploys are deliberately excluded here.** `deploy-failure-alert.yml` was
-purpose-built for them — its issue body names the likely causes and points at the
-*Apply migrations to prod* step — so it keeps that job, and this workflow covers
-what nothing else did:
+**Releases are deliberately excluded here.** `deploy-failure-alert.yml` watches
+`Release` (it watched `Deploy (prod)` until 2026-12-28) — its issue points at the
+release's own text, which says where it stopped — so it keeps that job, and this
+workflow covers what nothing else did:
 
 | Watched | Why it needs an alert |
 |---|---|
-| `CI` (`ci.yml`) | Runs on push to `main`. A post-merge CI failure also stops `deploy.yml`, which triggers on CI completing — so nothing downstream fires and nothing else says so. |
-| `DB Backup` (`backup.yml`) | Weekly cron, no other consumer. A silently failing backup is only discovered when it is needed. |
-| `App uptime check` (`frontend-uptime.yml`), `Cron health check` (`cron-health.yml`) | They watch the live app. Red means that they could not look or could not tell, so nobody watches it until that is repaired. |
+| `CI` (`ci.yml`) | Runs on push to `main`. While it is red there, no release of that commit is let through, and nothing else says so. |
+| `App uptime check` (`frontend-uptime.yml`) | It watches the live app. Red means that it could not look or could not tell, so nobody watches it until that is repaired. |
+| `On time` (`on-time.yml`) | It starts the four jobs below. Red means that they did not start. |
+| `DB Backup`, `Cron health check`, `Migration drift check`, `Notify` | `on-time.yml` starts them with GitHub's own key, and no `workflow_run` hears of such a run. So each of them **calls** this workflow when it is red. While the app's own issue says that the back end is down, only a missed backup is news. |
 
 The `head_branch == 'main'` guard keeps PR runs of `CI` out of it — a red feature
 branch is the author's normal feedback loop, not an outage. Scheduled runs report
-`head_branch` as the default branch, so `DB Backup` passes the same guard.
+`head_branch` as the default branch, so `On time` passes the same guard.
 
 > Adding a watched workflow later means checking it against the table in
 > *What is active right now* first: two alert workflows on one target is not a

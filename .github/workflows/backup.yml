@@ -5,15 +5,12 @@ name: DB Backup
 # read-only `backup_ro` role (see supabase/migrations/*_backup_role.sql) — never
 # the service-role/superuser.
 #
-# Both keys live in the `live` environment, which only `main` may use. Until
-# BACKUP_DATABASE_URL + BACKUP_GPG_PASSPHRASE are set there (docs/SERVICES.md), the
-# job runs green but SKIPS. Trigger manually from the Actions tab
-# (workflow_dispatch, on main) to test once configured.
+# on-time.yml starts it (Sundays 09:23 UTC) at the release that is live, because only
+# a release can use the keys of the `live` environment. Until BACKUP_DATABASE_URL +
+# BACKUP_GPG_PASSPHRASE are set there (docs/SERVICES.md), the job runs green but SKIPS.
+# To start it by hand: Actions → DB Backup → Run workflow, at the tag that is live.
 
 on:
-  schedule:
-    # Off the full hour: GitHub may drop runs then, and a dropped one leaves a two-week gap.
-    - cron: '23 9 * * 0' # Sundays 09:23 UTC
   workflow_dispatch:
 
 permissions:
@@ -24,9 +21,25 @@ jobs:
     name: Encrypted pg_dump → artifact
     runs-on: ubuntu-latest
     environment:
-      name: live # its keys reach jobs on `main` only (KIT-985)
+      name: live # its keys reach only what a release brought (docs/SERVICES.md)
       deployment: false # it holds keys; naming it is not a deploy
     steps:
+      # These three come first in every job with a key: the files of the version that is live, the program from main
+      # beside them (the first one empties the folder), and its question.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+
       - name: Preflight — are backup secrets configured?
         id: pre
         env:
@@ -76,3 +89,14 @@ jobs:
           path: backup.sql.gpg
           retention-days: 90
           if-no-files-found: error
+
+  # on-time.yml starts this workflow with GitHub's own key, and no `workflow_run` alarm hears of such a run. So it says
+  # it by itself when it is red. A try by hand on a branch is no news.
+  alert:
+    name: Say it when this is red
+    needs: [backup]
+    if: failure() && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/pipeline-failure-alert.yml

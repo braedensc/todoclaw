@@ -16,10 +16,11 @@ name: Cron health check
 # words and the tests live in scripts/check-app-up.mjs. A size that can't be read turns the run red, and
 # pipeline-failure-alert.yml reports that. So does a database that never answers: each question has its own
 # time limit, because a job past its limit counts as cancelled, and that would not be reported.
+#
+# on-time.yml starts it every 15 min at the release that is live (GitHub may do it less often; fine for
+# catching sustained failures). By hand: Actions → this workflow → Run workflow, at the tag that is live.
 
 on:
-  schedule:
-    - cron: '*/15 * * * *' # every 15 min (GH may run it less often; fine for catching sustained failures)
   workflow_dispatch:
 
 permissions:
@@ -35,9 +36,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
-      name: live # its keys reach jobs on `main` only (KIT-985)
+      name: live # its keys reach only what a release brought (docs/SERVICES.md)
       deployment: false # it holds keys; naming it is not a deploy
     steps:
+      # These three come first in every job with a key: the files of the version that is live, the program from main
+      # beside them (the first one empties the folder), and its question.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+
       - name: Preflight — is the DB URL configured?
         id: pre
         env:
@@ -151,11 +168,34 @@ jobs:
               core.info(`Opened #${created.data.number}`)
             }
 
-      # Asked even when a step above failed. Every database of the project counts toward the limit.
-      # The log is public, so the number is masked in it.
+  # A job of its own, so that this is asked even when the check above failed. (A step with a key must not run
+  # `if: !cancelled()`: it would also run after a No of the first question.)
+  size:
+    name: Check the size of the database
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: live # its keys reach only what a release brought (docs/SERVICES.md)
+      deployment: false # it holds keys; naming it is not a deploy
+    steps:
+      # First the same three steps as above.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .now
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: May this job begin?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .now/.github/crew/release.py may
+
+      # Every database of the project counts toward the limit. The log is public, so the number is masked in it.
       - name: Ask the database how big it is
         id: size
-        if: ${{ !cancelled() }}
         timeout-minutes: 3
         env:
           PGURL: ${{ secrets.BACKUP_DATABASE_URL }}
@@ -167,13 +207,7 @@ jobs:
           echo "::add-mask::$bytes"
           echo "bytes=$bytes" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
-        if: ${{ !cancelled() && steps.size.outcome == 'success' }}
-        with:
-          persist-credentials: false
-
       - name: Warn the owner before it is full
-        if: ${{ !cancelled() && steps.size.outcome == 'success' }}
         uses: actions/github-script@v9
         env:
           DB_BYTES: ${{ steps.size.outputs.bytes }}
@@ -181,3 +215,14 @@ jobs:
           script: |
             const { checkSize } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/check-app-up.mjs`)
             await checkSize({ github, context, core, env: process.env })
+
+  # on-time.yml starts this workflow with GitHub's own key, and no `workflow_run` alarm hears of such a run. So it says
+  # it by itself when it is red. A try by hand on a branch is no news.
+  alert:
+    name: Say it when this is red
+    needs: [health, size]
+    if: failure() && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/pipeline-failure-alert.yml

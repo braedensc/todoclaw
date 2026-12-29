@@ -34,7 +34,8 @@ default); Stage 6 turns Sentry *on in prod* and adds release tracking:
 - **Release tracking + environment tagging (the code change).** `vite.config.ts` bakes two Vercel
   build vars into compile-time constants (`define`, declared in `src/vite-env.d.ts`):
   `__GIT_COMMIT_SHA__` (from `VERCEL_GIT_COMMIT_SHA`) and `__VERCEL_ENV__` (from `VERCEL_ENV`).
-  `main.tsx` passes `release: todoclaw@<sha>` so every event is attributed to the exact deploy, and
+  `main.tsx` passes `release: todoclaw@<sha>` so every event is attributed to the exact deploy (since
+  ADR 2026-12-28 that is a commit of the branch `production`, and its message names the release), and
   `environment: __VERCEL_ENV__ || import.meta.env.MODE` so **preview deploys tag as `preview`, not
   `production`** — without this, `import.meta.env.MODE` is `'production'` for *every* `vite build`
   (preview and prod alike), so a preview error would masquerade as a prod regression. Both empty

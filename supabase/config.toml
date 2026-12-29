@@ -416,8 +416,8 @@ deno_version = 2
 # unauthenticated OPTIONS preflight (which carries no Authorization header) is 401'd BEFORE the
 # function code runs — so the browser's CORS preflight fails and every in-app AI call breaks.
 # Turning it off just moves the (identical) JWT check inside the function: no security loss,
-# and RLS still isolates data independently. The deploy workflow also passes `--no-verify-jwt`
-# as belt-and-suspenders (see .github/workflows/deploy.yml).
+# and RLS still isolates data independently. The deploy also passes `--no-verify-jwt`
+# as belt-and-suspenders (see .github/scripts/functions.sh).
 [functions.ai-status]
 verify_jwt = false
 

@@ -39,8 +39,8 @@ lives in `supabase/functions/` — see `supabase/functions/README.md`.
 
 ## Flow
 
-Enable in Settings → permission + subscription stored → the hourly dispatcher
-(`.github/workflows/notify.yml` → `dispatch-messages`) sends at the user's local morning/evening hour
+Enable in Settings → permission + subscription stored → the dispatcher in the database (`pg_cron`, every
+minute; `.github/workflows/notify.yml` hourly behind it) calls `dispatch-messages`, which sends at the user's local morning/evening hour
 → the service worker (`src/sw.ts`) shows the notification → a tap opens the app at `#/chat/<id>`,
 seeding the chat so the user can adjust todos in the two-way loop.
 

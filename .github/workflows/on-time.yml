@@ -1,0 +1,43 @@
+# Starts the jobs that run by the clock and need a key for what is live, like a backup.
+#
+# GitHub starts a job by the clock only from main, and main can't use those keys. So this job, which has no keys,
+# starts them at the version that is live. Each of them looks itself whether it may run, before it does anything else.
+#
+# For whoever changes this file: each time stands here twice, under `schedule` and under TIMED, with the same words.
+#
+# make_files.py wrote this file once. From then on it belongs to the project, and nothing writes over it.
+name: On time
+
+on:
+  schedule:
+    - cron: '23 9 * * 0'
+    - cron: '*/15 * * * *'
+    - cron: '17 13 * * *'
+    - cron: '0 * * * *'
+
+permissions: {}
+
+jobs:
+  start:
+    name: Start what is due, at the version that is live
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # to start the other jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/crew
+          persist-credentials: false
+      - name: Whose time is it?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOW: ${{ github.event.schedule }}
+          TIMED: |
+            23 9 * * 0  backup.yml
+            */15 * * * *  cron-health.yml
+            17 13 * * *  migration-drift.yml
+            0 * * * *  notify.yml
+        run: python3 .github/crew/release.py start

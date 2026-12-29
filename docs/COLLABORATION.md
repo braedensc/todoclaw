@@ -168,8 +168,8 @@ on ADR numbering and twice on doc-tail merges before these rules existed:
    tail to conflict. Prefer this shape for any future append-only log.
 3. **The serialized-resources list** — these cannot be parallelized; ask Braeden to
    sequence: **DB migrations** (timestamp ordering), **golden E2E runs** (one shared
-   test user + port 5174), **near-simultaneous merges to main** (deploy pipeline
-   serializes itself, but doc-tail conflicts don't).
+   test user + port 5174), **near-simultaneous merges to main** (the test version's
+   job serializes itself, but doc-tail conflicts don't).
 4. **Before claiming anything ordered** (a migration slot, a numbered artifact),
    check `origin/main` **and every open PR's diff** (`gh pr diff <n>`) — parallel
    sessions claim resources before they merge.
@@ -339,10 +339,11 @@ mirroring the security model in `CLAUDE.md`:
      merge sent straight to GitHub's API is blocked too (TOD-203): a write to
      `/pulls/<n>/merge` from `gh api`, `curl` or `wget`, and the GraphQL
      mutations that merge, switch on auto-merge or queue a merge. Reading a PR,
-     its checks and its merge state through the API stays allowed. No pull
-     request merges without Braeden for now: `crew-merge.yml` could do it for
-     small green Dependabot updates for npm, and `.github/crew/settings.json`
-     keeps it off.
+     its checks and its merge state through the API stays allowed. One kind
+     of pull request may merge without Braeden, into the test version: a small
+     green Dependabot update for npm, by `crew-merge.yml`, if
+     `.github/crew/merge.py` finds nothing that holds it back. Until Braeden
+     says yes to it, the variable `CREW_MERGES` holds these back, too.
    - Blocks `gh pr review --approve` in every spelling that yields an APPROVE
      event — flag, shorthand cluster (`-ab`), the bare interactive form, the
      REST/GraphQL endpoints, and a hand-rolled `curl` at `api.github.com`.
