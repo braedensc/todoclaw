@@ -1,0 +1,60 @@
+# Dependabot opens a pull request when a dependency has a newer version or a
+# known vulnerability. Each PR runs the normal CI. A small green npm update is
+# merged by .github/workflows/crew-merge.yml, if .github/crew/settings.json and
+# the variable CREW_MERGES let it; a person merges everything else, updates to
+# GitHub Actions included.
+#
+# Two rules keep an update from breaking the install:
+#   - Packages that only work together are one group, so they arrive in one
+#     pull request. React is four packages (react, react-dom and the types of
+#     each) that must be on the same major version: with two of them a major
+#     ahead, `npm ci` fails with ERESOLVE.
+#   - Major versions are skipped. A major can change behaviour, so it is a
+#     decision, not a routine bump: make it on purpose, in its own pull request.
+#     This also keeps @types/node on the Node major the app runs on.
+#
+# cooldown: a new version must be at least 7 days old before Dependabot
+# proposes it. Most malicious releases are caught and removed within days.
+# Security updates are not delayed by it.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: '*'
+        update-types:
+          - version-update:semver-major
+    groups:
+      # First match wins, so the React packages never fall into the group below.
+      react:
+        patterns:
+          - react
+          - react-dom
+          - '@types/react'
+          - '@types/react-dom'
+      # A new Prettier can format old files differently, and then CI's format check is red until someone
+      # runs it over the repository. On its own it holds up no other update.
+      formatter:
+        patterns:
+          - prettier
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  # A workflow names an action by its major tag (actions/checkout@v4), so a new
+  # major is the only update there is to propose. They arrive as one pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns:
+          - '*'

@@ -1,0 +1,173 @@
+{
+  "version": 1,
+
+  "linear": {
+    "findingTicket": {
+      "landing": "raw",
+      "notify": "subscribe",
+      "ownerUserId": "ee70f259-f5a6-44fe-a633-65e05772cd83"
+    },
+    "teamKey": "TOD",
+    "workspace": "braedenclaw",
+    "stateIds": {
+      "raw": "5987e951-3666-43c2-a83a-bf0b72072232",
+      "ready": "b3ff5e2f-3b73-4f40-94d9-9f2c5123290b",
+      "working": "42316d42-14b5-4282-87c3-6bcd49ae43e2",
+      "review": "600a3c84-71bc-415b-90a1-bec19667167d",
+      "done": "5c52a99f-64c5-4088-81b8-ecd47f5f6c17",
+      "needsApproval": "363b4079-d49a-49c2-86d8-76a9cb75e392"
+    },
+    "labels": {
+      "ids": {
+        "provenance:agent": "07045b5d-b491-4f15-a16e-e47b539f6d28",
+        "track:backend": "41ef8746-ec2c-4ead-9188-c95a76df617c",
+        "track:frontend": "912d937f-eee0-4fe7-a58a-10364451c4a2",
+        "track:infra": "f65f8fce-cd3a-4595-ab5a-30227570dec2",
+        "track:legal": "dc950844-92ff-42bf-ba84-ddfc87852a95",
+        "track:meta": "62869716-303b-4a69-9f20-6f5d774141aa",
+        "effort:S": "9fb8586b-8efb-43f1-bfc8-271617d5aabc",
+        "effort:M": "90923e93-2fb6-45e6-9bb0-24f41d571679",
+        "effort:L": "0c585502-e3cd-43bb-a732-0dccda877943",
+        "agent:queued": "878ef4fa-8dee-425a-9e52-27e08417480c",
+        "agent:working": "54239c3f-b41d-441e-ae70-0e4247185cc5",
+        "agent:blocked": "925f202a-3e1a-4907-89e6-fbdd834ca17f",
+        "agent:needs-human": "1acd3da4-6a09-4b5c-b6ed-4020df2379ca",
+        "blocked:capacity": "225150ae-c0ad-462f-9dcf-15e1ed9aa42a",
+        "provenance:epic": "ad57dc2d-b383-46c5-a660-4b280a97067d",
+        "provenance:monitor": "f750d026-ea15-4c1f-9062-893d5735f0d6",
+        "provenance:review": "a761d064-0c8a-41f1-9dec-cc6a94840fb1",
+        "provenance:retro-proposal": "98957a80-a82a-4e43-8861-fc7fd38255e4",
+        "provenance:human": "512817fa-442c-43d0-8440-4eb2c74cc881",
+        "hooks-change": "50c3ee9d-0314-419a-908b-4d9d90f0406e",
+        "meta": ""
+      },
+      "required": [
+        "effort:S",
+        "effort:M",
+        "effort:L",
+        "agent:queued",
+        "agent:working",
+        "agent:blocked",
+        "agent:needs-human",
+        "blocked:capacity",
+        "provenance:epic",
+        "provenance:human",
+        "hooks-change"
+      ]
+    }
+  },
+
+  "github": {
+    "owner": "braedensc",
+    "repo": "todoclaw",
+    "defaultBranch": "main"
+  },
+
+  "branch": {
+    "types": ["feat", "fix", "chore", "refactor", "docs"],
+    "requireTicketId": true
+  },
+
+  "stack": {
+    "kind": "node-ts",
+    "securityNotes": [
+      "All AI calls run server-side in Supabase Edge Functions (Deno runtime); the Anthropic key is never in the frontend bundle.",
+      "The Supabase service role key is server-only and must never appear in a frontend file or client bundle. service_role has no table DML — writes go through SECURITY DEFINER RPCs.",
+      "RLS on every table (user_id = auth.uid()). No raw SQL — Supabase query builder only. Zod validates every boundary.",
+      "RLS is a who check, not a how much check: every user-writable table needs a per-user row cap trigger and a size CHECK on unbounded text/jsonb columns.",
+      "A SECURITY DEFINER function granted to authenticated must scope its writes to auth.uid() — it bypasses the RLS of the tables it writes.",
+      "The entire planner must work without AI; AI is additive, never required."
+    ],
+    "graderPaths": [
+      "supabase/migrations/**",
+      "supabase/functions/**",
+      "src/lib/**",
+      "scripts/check-*.mjs",
+      "evals/**",
+      ".claude/hooks/**",
+      "e2e/acceptance/**",
+      "scripts/build-acceptance.mjs"
+    ]
+  },
+
+  "commands": {
+    "lint": "npm run lint",
+    "typecheck": "npm run typecheck",
+    "test": "npm test",
+    "e2e": "npm run test:e2e",
+    "preview": "npm run dev"
+  },
+
+  "budgets": {
+    "perEffort": {
+      "S": { "maxTurns": 60, "maxUsd": 6.0, "maxMinutes": 60 },
+      "M": { "maxTurns": 150, "maxUsd": 20.0, "maxMinutes": 180 },
+      "L": { "maxTurns": 400, "maxUsd": 45.0, "maxMinutes": 480 }
+    },
+    "maxTurns": 500,
+    "wipLimit": 3,
+    "maxBounces": 3,
+    "fixIterations": 5,
+    "totalAttempts": 3,
+    "dailyUsd": 50.0,
+    "reviewSeverityThreshold": "medium"
+  },
+
+  "auth": {
+    "devSessions": "subscription",
+    "scheduled": "subscription",
+    "review": "subscription"
+  },
+
+  "autonomy": {
+    "autoApproveProvenance": ["epic"],
+    "autoMergeMaxLines": 0,
+    "autoMergeMethod": "squash",
+    "riskPaths": [
+      ".claude/hooks/**",
+      ".claude/settings*.json",
+      ".claude/skills/**",
+      ".github/workflows/**",
+      "templates/hooks/**",
+      "templates/workflows/**",
+      "e2e/acceptance/**",
+      "scripts/build-acceptance.mjs",
+      ".husky/**",
+      "delivery.json",
+      "**/*.pem",
+      "**/*.key"
+    ]
+  },
+
+  "acceptance": {
+    "setup": "npm ci",
+    "build": "node scripts/build-acceptance.mjs",
+    "serve": {
+      "mode": "files",
+      "dir": "dist-acceptance",
+      "fallback": "index.html",
+      "origin": "http://127.0.0.1:9"
+    },
+    "fakeBackend": "e2e/acceptance/fake-backend.mjs",
+    "scenarios": ["signed-in", "signed-out", "empty"],
+    "viewports": {
+      "desktop": { "width": 1280, "height": 800 },
+      "phone": { "width": 390, "height": 844, "mobile": true }
+    },
+    "modes": {},
+    "uiPaths": ["src/**/*.tsx", "src/**/*.css", "index.html", "public/**", "tailwind.config.js"]
+  },
+
+  "dispatch": {
+    "backend": "local-daemon",
+    "labelTrigger": "agent:queued",
+    "pauseOnCapacity": true,
+    "pinsRoot": "~/.claude/pipeline/pins",
+    "statePath": "~/.claude/pipeline/state.json"
+  },
+
+  "monitoring": {
+    "provider": "github-actions",
+    "stormPerHour": 6
+  }
+}

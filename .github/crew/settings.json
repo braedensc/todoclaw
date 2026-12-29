@@ -1,0 +1,38 @@
+{
+  "people": ["braedensc"],
+  "crew": "scrumlord-crew",
+  "tags": "release-*",
+  "live_branch": "production",
+  "database": "supabase/migrations",
+  "checks": [
+    "DEFINER-scope coverage (static)",
+    "Deno",
+    "E2E (smoke)",
+    "Edge-fetch lint (static)",
+    "Hook battery",
+    "Lint",
+    "Pipeline contract validators (static)",
+    "RLS coverage (live DB)",
+    "RLS coverage (static)",
+    "Secret scan + forbidden paths",
+    "Test",
+    "Typecheck",
+    "Volume-bound coverage (static)"
+  ],
+  "safety_files": [
+    ".claude/",
+    ".github/",
+    ".husky/",
+    "delivery.json",
+    "scripts/gh_fallback.py",
+    "scripts/check-schema-drift.mjs",
+    "scripts/pg-tls.mjs",
+    ".secretlintrc.json",
+    ".secretlintignore"
+  ],
+  "marks": {},
+  "merges": {
+    "updates": false,
+    "crew": false
+  }
+}
