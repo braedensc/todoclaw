@@ -415,12 +415,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Assert every hook guard still blocks (and still allows)
-        run: npm run test:hooks
+      # One step, not two: the check below runs `test:hooks` as it stands, fails unless every
+      # case passes, and prints the failed cases. A separate `npm run test:hooks` step ran the
+      # whole battery a second time.
+      #
       # The battery makes some two hundred throwaway repositories. A run used to leave 42
       # folders in the temp folder, on a pass too, and a sweep of runs left thousands. Now a
       # run that passes, one that fails and one stopped by SIGTERM must each leave nothing.
-      - name: Assert a run of it leaves no temp folders, however it ends
+      - name: Every hook guard still blocks and allows, and no run leaves temp folders
         run: npm run check:temp-leaks
       - name: Temp-leak check selftest (it sees a leak in each of the three endings)
         run: npm run test:battery-leaks
